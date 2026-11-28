@@ -155,6 +155,10 @@ const applied = await after.exec(M144);
 
 await test('verify row on PROD shape', async () => {
   assert.deepEqual(verifyRow(applied), EXPECT_PROD);
+  // One transaction per object: none is left open, and the session's lock_timeout is back to default.
+  // (an open migration transaction would still hold the transaction id its DDL was given)
+  assert.equal((await one(after, 'select txid_current_if_assigned() as x')).x, null);
+  assert.equal((await one(after, 'show lock_timeout')).lock_timeout, '0');
 });
 
 await test('anon and authenticated read the same rows before and after (unpublished rows included, as today)', async () => {

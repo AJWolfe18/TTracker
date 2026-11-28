@@ -48,14 +48,12 @@
 --      (5,400 rows, 456 kB), so its writes wait milliseconds.
 -- APPLY: paste the whole file into the Supabase SQL Editor (TEST, then PROD),
 --   between pipeline runs. The DROP statements trigger a "destructive
---   operation" prompt: confirm Run. Two transactions: the articles drops
---   alone first, then the rest, so articles is never locked while the
---   migration waits on another table. In the second transaction a wait on
---   one small table (political_entries, pending_submissions, story_event) can
---   still hold the locks already taken on the earlier ones; each lock request
---   waits 5 s at most (lock_timeout), then the transaction fails. On any error
---   run ROLLBACK; alone, wait a minute and run the whole file again: both
---   transactions are idempotent. Needs migration 138.
+--   operation" prompt: confirm Run. One transaction per object (articles,
+--   executive_orders, political_entries, pending_submissions, on_main_line,
+--   story_event), so the migration never holds a lock on one table while it
+--   waits for another; lock_timeout makes each wait 5 s at most. Every part is
+--   idempotent and independent: on any error run ROLLBACK; alone, wait a
+--   minute and run the whole file again. Needs migration 138.
 -- EXPECT: last result, one row: dropped_indexes_left = 0, eo_read_policies = 1,
 --   pe_read_policies = 1, other_rls_readers = 0, pending_policy_wrapped = true
 --   on PROD (NULL on TEST), on_main_line_pinned = true,
@@ -64,7 +62,7 @@
 --   SELECT executive_orders or political_entries and do not bypass RLS
 --   (0 on TEST and PROD on November 28, 2026): if it is ever not 0, those
 --   roles lost the read the dropped TO public policy gave them.
--- ROLLBACK: BEGIN;
+-- ROLLBACK (each statement is independent; run only the ones needed): BEGIN;
 --   CREATE INDEX idx_articles_url_hash ON public.articles (url_hash);
 --   CREATE INDEX ix_articles_entities_gin ON public.articles USING gin (entities);
 --   CREATE INDEX idx_articles_published_at ON public.articles (published_at DESC);
@@ -87,13 +85,12 @@
 --   COMMIT; NOTIFY pgrst, 'reload schema';
 -- ============================================================================
 
-BEGIN;
-
-SET LOCAL lock_timeout = '5s';
+SET lock_timeout = '5s';
 
 -- ----------------------------------------------------------------------------
 -- PART A: drop the unused articles indexes
 -- ----------------------------------------------------------------------------
+BEGIN;
 DROP INDEX IF EXISTS public.idx_articles_url_hash;
 DROP INDEX IF EXISTS public.ix_articles_entities_gin;
 DROP INDEX IF EXISTS public.idx_articles_published_at;
@@ -102,34 +99,34 @@ DROP INDEX IF EXISTS public.ix_articles_keyphrases_gin;
 DROP INDEX IF EXISTS public.ix_articles_quote_hashes_gin;
 DROP INDEX IF EXISTS public.ix_articles_url_canonical;
 DROP INDEX IF EXISTS public.idx_articles_guid;
-
 COMMIT;
-
-BEGIN;
-
-SET LOCAL lock_timeout = '5s';
 
 -- ----------------------------------------------------------------------------
 -- PART B: one public read policy each on executive_orders and political_entries
 -- ----------------------------------------------------------------------------
 -- Dropped and created again so both environments end with the same
 -- definition. Inside the transaction, no reader sees the table without one.
+BEGIN;
 DROP POLICY IF EXISTS "Public can read all executive orders" ON public.executive_orders;
 DROP POLICY IF EXISTS "Allow public read" ON public.executive_orders;
 CREATE POLICY "Allow public read" ON public.executive_orders
   FOR SELECT TO anon, authenticated
   USING (true);
+COMMIT;
 
+BEGIN;
 DROP POLICY IF EXISTS "Public can read all political entries" ON public.political_entries;
 DROP POLICY IF EXISTS "Allow public read" ON public.political_entries;
 CREATE POLICY "Allow public read" ON public.political_entries
   FOR SELECT TO anon, authenticated
   USING (true);
+COMMIT;
 
 -- ----------------------------------------------------------------------------
 -- PART C: pending_submissions evaluates auth.role() once per query
 -- ----------------------------------------------------------------------------
 -- ALTER POLICY changes only the USING expression; it has no IF EXISTS.
+BEGIN;
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_policies
@@ -139,16 +136,20 @@ BEGIN
       USING ((SELECT auth.role()) = 'authenticated');
   END IF;
 END $$;
+COMMIT;
 
 -- ----------------------------------------------------------------------------
 -- PART D: on_main_line(stories) gets a fixed search_path
 -- ----------------------------------------------------------------------------
+BEGIN;
 ALTER FUNCTION public.on_main_line(public.stories)
   SET search_path = pg_catalog, public, extensions;
+COMMIT;
 
 -- ----------------------------------------------------------------------------
 -- PART E: covering indexes for story_event's foreign keys
 -- ----------------------------------------------------------------------------
+BEGIN;
 -- story_event_reassigned_from_event_id_fkey (reassigned_from_event_id)
 CREATE INDEX IF NOT EXISTS idx_story_event_reassigned_from
   ON public.story_event (reassigned_from_event_id)
@@ -161,8 +162,9 @@ CREATE INDEX IF NOT EXISTS idx_story_event_update_event
   WHERE event_update_id IS NOT NULL;
 
 DROP INDEX IF EXISTS public.idx_story_event_event_update_id;
-
 COMMIT;
+
+RESET lock_timeout;
 
 NOTIFY pgrst, 'reload schema';
 
