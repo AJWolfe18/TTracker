@@ -6,7 +6,7 @@
  * - Hybrid scoring: 6+ signals with adaptive thresholds
  * - Centroid tracking: Real-time running average updates
  *
- * This module provides the main clustering logic for story.cluster jobs
+ * This module provides the main clustering logic for the inline RSS run (rss-tracker-supabase.js)
  */
 
 import { createClient } from '@supabase/supabase-js';

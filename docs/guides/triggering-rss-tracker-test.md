@@ -1,26 +1,12 @@
 # How to Trigger RSS Tracker on TEST Branch
 
 **Created:** 2025-11-16
-**Updated:** November 28, 2026
+**Updated:** November 28, 2026 (ADO-653)
 **Ticket:** TTRC-266
 
 ---
 
-## ❌ DO NOT USE (Legacy Methods)
-
-These legacy methods no longer run the pipeline. The first two only add jobs to `job_queue`, and nothing processes them:
-
-| Method | Why It Doesn't Work |
-|--------|---------------------|
-| `curl .../rss-enqueue` Edge Function | Creates jobs in the queue, but nothing processes them |
-| `node scripts/seed-fetch-jobs.js` | Same - creates orphaned jobs |
-| The old job-queue worker | Deleted in ADO-643; nothing processes `job_queue` now |
-
-**The new system (TTRC-266) bypasses the job queue entirely.**
-
----
-
-## ✅ CORRECT Methods (Use These)
+The old job-queue methods (the `rss-enqueue` edge function, `scripts/seed-fetch-jobs.js`, the worker) are gone: the queue was removed in ADO-643 and ADO-653 (migration 145). Use one of the methods below.
 
 ---
 
