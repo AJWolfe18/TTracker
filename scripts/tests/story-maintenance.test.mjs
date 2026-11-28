@@ -80,38 +80,58 @@ await test('Saturday: aging only, nothing recorded when it catches up', async ()
   assert.equal(sb.skips.length, 0);
 });
 
-await test('Sunday: aging, then the embedding retirement', async () => {
+await test('drainBatches with a cursor sends the cursor column of each row back and does not sum it', async () => {
+  const sb = fakeSupabase({ f: [
+    { data: [{ n: 2, more_pending: true, next_id: 40 }], error: null },
+    { data: [{ n: 3, more_pending: true, next_id: 95 }], error: null },
+    { data: [{ n: 0, more_pending: false, next_id: 95 }], error: null },
+  ] });
+  const r = await drainBatches(sb, { fn: 'f', args: { p_after: 0, p_max: 10 }, cursor: { arg: 'p_after', column: 'next_id' } }, { budgetMs: 60_000 });
+  assert.deepEqual(sb.calls.map((c) => c.args), [{ p_after: 0, p_max: 10 }, { p_after: 40, p_max: 10 }, { p_after: 95, p_max: 10 }]);
+  assert.deepEqual(r, { calls: 3, n: 5, pending: false });
+});
+
+await test('Sunday: aging, then the embedding retirement, paging by story id', async () => {
   const sb = fakeSupabase({
     age_story_lifecycle_states: [batch(0, false)],
     retire_old_article_embeddings: [
-      { data: [{ stories_cleared: 200, articles_cleared: 310, took_ms: 900, more_pending: true }], error: null },
-      { data: [{ stories_cleared: 35, articles_cleared: 40, took_ms: 100, more_pending: false }], error: null },
+      { data: [{ stories_cleared: 200, articles_cleared: 310, took_ms: 900, more_pending: true, next_story_id: 4100 }], error: null },
+      { data: [{ stories_cleared: 35, articles_cleared: 40, took_ms: 100, more_pending: false, next_story_id: 19700 }], error: null },
     ],
   });
   const r = await runStoryMaintenance(sb, { endBy: SUNDAY + 60_000, now: () => SUNDAY });
   assert.deepEqual(sb.calls.map((c) => c.fn), ['age_story_lifecycle_states', 'retire_old_article_embeddings', 'retire_old_article_embeddings']);
-  assert.deepEqual(sb.calls[1].args, { p_max_stories: 2000, p_max_ms: 3000 });
+  assert.deepEqual(sb.calls[1].args, { p_after_story_id: 0, p_max_stories: 5000, p_max_ms: 3000 });
+  assert.deepEqual(sb.calls[2].args, { p_after_story_id: 4100, p_max_stories: 5000, p_max_ms: 3000 });
   assert.equal(r.retire.stories_cleared, 235);
   assert.equal(r.retire.articles_cleared, 350);
+  assert.equal(r.retire.next_story_id, undefined, 'the cursor is not a total');
   assert.equal(r.retire.pending, false);
   assert.equal(sb.skips.length, 0);
 });
 
-await test('a step that runs out of time records maintenance_behind and the next step still gets its turn', async () => {
+await test('Sunday with an aging backlog: aging stops at half the time, the retirement still runs', async () => {
   let t = SUNDAY;
   const sb = fakeSupabase({
     age_story_lifecycle_states: [() => { t += 6000; return batch(8, true); }],
-    retire_old_article_embeddings: [batch(0, false)],
+    retire_old_article_embeddings: [{ data: [{ stories_cleared: 3, articles_cleared: 4, took_ms: 10, more_pending: false, next_story_id: 9 }], error: null }],
   });
-  const r = await runStoryMaintenance(sb, { endBy: SUNDAY + 10_000, now: () => t });
-  assert.equal(r.aging.pending, true);
+  const r = await runStoryMaintenance(sb, { endBy: SUNDAY + 20_000, now: () => t });
+  assert.deepEqual([r.aging.calls, r.aging.pending], [2, true], 'half of 20 s: two 6 s calls');
+  assert.equal(r.retire.stories_cleared, 3);
   const behind = sb.skips.filter((s) => s.reason === REASONS.MAINTENANCE_BEHIND);
-  assert.equal(behind.length, 2, 'aging fell behind, and retirement had no time left');
+  assert.equal(behind.length, 1);
   assert.equal(behind[0].pipeline, PIPELINES.STORY_MAINTENANCE);
   assert.equal(behind[0].entity_id, 'aging');
   assert.equal(behind[0].metadata.rows_changed, 16);
-  assert.equal(behind[1].entity_id, 'retire_embeddings');
-  assert.equal(sb.calls.filter((c) => c.fn === 'retire_old_article_embeddings').length, 0);
+});
+
+await test('a run already past its end time skips both steps and records maintenance_behind for each', async () => {
+  const sb = fakeSupabase({ age_story_lifecycle_states: [batch(1, false)] });
+  const r = await runStoryMaintenance(sb, { endBy: SUNDAY - 1, now: () => SUNDAY });
+  assert.equal(sb.calls.length, 0);
+  assert.deepEqual([r.aging.pending, r.retire.pending], [true, true]);
+  assert.deepEqual(sb.skips.map((s) => [s.reason, s.entity_id]), [[REASONS.MAINTENANCE_BEHIND, 'aging'], [REASONS.MAINTENANCE_BEHIND, 'retire_embeddings']]);
 });
 
 await test('a missing function (migration not applied) records maintenance_failed and never throws', async () => {
@@ -123,15 +143,11 @@ await test('a missing function (migration not applied) records maintenance_faile
   assert.deepEqual(failed.map((s) => [s.entity_id, s.metadata.code]), [['aging', 'PGRST202'], ['retire_embeddings', 'PGRST202']]);
 });
 
-await test('the budget is at least 10 s even when the run is already past its end time, and at most 60 s', async () => {
+await test('the housekeeping never takes more than a minute, however far away endBy is', async () => {
   let t = SATURDAY;
   const sb = fakeSupabase({ age_story_lifecycle_states: [() => { t += 4000; return batch(1, true); }] });
-  await runStoryMaintenance(sb, { endBy: SATURDAY - 30_000, now: () => t });
-  assert.equal(sb.calls.length, 3, '10 s floor: 4 s calls stop after the third');
-  t = SATURDAY;
-  const sb2 = fakeSupabase({ age_story_lifecycle_states: [() => { t += 4000; return batch(1, true); }] });
-  await runStoryMaintenance(sb2, { endBy: SATURDAY + 600_000, now: () => t });
-  assert.equal(sb2.calls.length, 15, '60 s cap: 4 s calls stop after the fifteenth');
+  await runStoryMaintenance(sb, { endBy: SATURDAY + 600_000, now: () => t });
+  assert.equal(sb.calls.length, 15, '60 s cap: 4 s calls stop after the fifteenth');
 });
 // ---- The RSS run's embedding query ----
 

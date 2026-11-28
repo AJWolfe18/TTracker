@@ -321,6 +321,9 @@ insert into public.article_story(article_id, story_id) values
   ('a1', 1), ('a2', 1), ('a3', 1), ('b1', 2), ('b2', 2), ('c1', 3), ('c2', 3), ('d1', 4), ('d2', 4), ('e1', 5), ('f1', 6);
 insert into public.article_story(article_id, story_id)
   select 'z' || g || '-' || k, g from generate_series(100, 129) g, generate_series(1, 2) k;
+-- As on PROD: latest_article_published_at = the newest published_at of the story's articles
+update public.stories s set latest_article_published_at = (select max(a.published_at) from public.article_story x
+  join public.articles a on a.id = x.article_id where x.story_id = s.id);
 `;
 const RETIRED_STORIES = 32; // 1, 5 and 100-129
 const RETIRED_ARTICLES = 64; // 3 + 1 + 60
@@ -332,7 +335,7 @@ async function retireDb({ with141 = true } = {}) {
   const v143 = lastRow(await db.exec(M143));
   return { db, v141, v143 };
 }
-const retire = async (db, stories, ms) => one(db, 'select * from public.retire_old_article_embeddings($1, $2)', [stories, ms]);
+const retire = async (db, stories, ms, after = 0) => one(db, 'select * from public.retire_old_article_embeddings($1, $2, $3)', [after, stories, ms]);
 const withEmbedding = async (db) => new Set((await many(db, 'select id from public.articles where embedding_v1 is not null')).map((r) => r.id));
 /** Stories that have some articles with and some without an embedding (must never exist). */
 const splitStories = async (db) => (await many(db, `select asg.story_id from public.article_story asg join public.articles a on a.id = asg.article_id
@@ -349,7 +352,7 @@ await test('143 verify query: column and function in, service role only; re-run 
   const want = { retired_col: 1, retire_fn: 1, anon_can_retire: false, service_can_retire: true };
   assert.deepEqual(v143, want);
   assert.deepEqual(lastRow(await db.exec(M143)), want);
-  assert.equal((await one(db, "select has_function_privilege('authenticated', 'public.retire_old_article_embeddings(integer, integer)', 'execute') as ok")).ok, false);
+  assert.equal((await one(db, "select has_function_privilege('authenticated', 'public.retire_old_article_embeddings(bigint, integer, integer)', 'execute') as ok")).ok, false);
 });
 
 await test('whole stories only, the 30-day threshold and the 7-day Judge guard', async () => {
@@ -368,17 +371,18 @@ await test('whole stories only, the 30-day threshold and the 7-day Judge guard',
   assert.deepEqual(stamped, { n: RETIRED_ARTICLES, nulls: RETIRED_ARTICLES });
 });
 
-await test('batches of 4 stories: never a partly retired story, more_pending honest, same totals', async () => {
+await test('pages of 4 stories by cursor: never a partly retired story, more_pending honest, same totals', async () => {
   const { db } = await retireDb();
-  let stories = 0; let articles = 0; let calls = 0; let row;
+  let stories = 0; let articles = 0; let calls = 0; let row = { next_story_id: 0 };
   do {
-    row = await retire(db, 4, null);
+    row = await retire(db, 4, null, row.next_story_id);
     stories += row.stories_cleared; articles += row.articles_cleared; calls += 1;
     assert.ok(row.stories_cleared <= 4);
     assert.deepEqual(await splitStories(db), [], `after call ${calls}`);
   } while (row.more_pending && calls < 20);
   assert.deepEqual([stories, articles], [RETIRED_STORIES, RETIRED_ARTICLES]);
-  assert.equal(calls, 9, '32 stories at 4 per call = 8 full calls + 1 that finds nothing');
+  assert.equal(calls, 9, '33 stories pass the quick filter (1, 4, 5, 100-129): 8 full pages + 1');
+  assert.equal(Number(row.next_story_id), 129);
 });
 
 await test('idempotent: a second run clears nothing', async () => {
@@ -394,13 +398,16 @@ await test('time cap: stops after the first slow story, which is fully retired',
     begin perform pg_sleep(0.01); return new; end $$;
     create trigger slow before update on public.articles for each row execute function public.slow_row();`);
   const r = await retire(db, 200, 5);
-  assert.deepEqual([r.stories_cleared, r.articles_cleared, r.more_pending], [1, 3, true], 'story 1 (3 articles) goes first');
+  assert.deepEqual([r.stories_cleared, r.articles_cleared, r.more_pending, Number(r.next_story_id)], [1, 3, true, 1], 'story 1 (3 articles) goes first');
   assert.deepEqual(await splitStories(db), []);
+  await db.exec('drop trigger slow on public.articles');
+  const rest = await retire(db, 200, 3000, r.next_story_id);
+  assert.deepEqual([rest.stories_cleared, rest.more_pending], [RETIRED_STORIES - 1, false], 'the next call continues after story 1');
 });
 
-await test('a story with one fresh article keeps every embedding', async () => {
+await test('a fresh article the quick filter has not seen yet still keeps the whole story (the UPDATE checks)', async () => {
   const { db } = await retireDb();
-  // Story 1 was all old; a fresh article attaches, so none of its embeddings may go.
+  // Story 1 was all old; a fresh article attaches but latest_article_published_at still says old.
   await db.exec("insert into public.articles(id, published_at, embedding_v1) values ('a4', now(), '[9,9,9]'); insert into public.article_story values ('a4', 1);");
   await retire(db, null, null);
   const left = await withEmbedding(db);

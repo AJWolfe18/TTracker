@@ -10,8 +10,12 @@
 --   What still reads articles.embedding_v1, and why NULL is safe there:
 --   - merge_stories and recompute_story_from_members (merge, unmerge, admin
 --     Combine) average the non-NULL embeddings and COALESCE to the old centroid
---     when there are none, so an all-retired story keeps its centroid.
---     A merge of a retired story with a live one averages the live articles only.
+--     when there are none, so an all-retired story keeps its centroid. When a
+--     retired story is combined with a live one, or an old story is reopened by
+--     a new article and later recomputed, the centroid is the average of the
+--     articles that still have embeddings: the recent coverage. Accepted: both
+--     are rare (the Judge never pairs old stories) and new articles are compared
+--     with exactly that recent coverage.
 --   - recompute_story_centroids (manual, not scheduled) only touches stories
 --     that have at least one embedding, so retired stories keep their centroid.
 --   - get_unclustered_articles wants unattached articles; retired ones are all
@@ -22,18 +26,23 @@
 -- FIX:
 --   - articles.embedding_retired_at: when the embedding was retired. NULL for
 --     every other article.
---   - retire_old_article_embeddings(p_max_stories, p_max_ms): for at most
---     p_max_stories stories per call, sets embedding_v1 = NULL on ALL of a
---     story's articles, stopping after p_max_ms. A story qualifies only when
+--   - retire_old_article_embeddings(p_after_story_id, p_max_stories, p_max_ms):
+--     walks stories in id order after p_after_story_id (cursor pagination: on
+--     PROD any full candidate scan costs 1-3 s, so each call continues where the
+--     last one stopped instead of searching again). For each story, in one
+--     UPDATE, sets embedding_v1 = NULL on ALL of its articles when
 --       its newest article (published_at, else created_at) is 30+ days old, AND
---       it was first seen 7+ days ago (the Judge window), AND
---       at least one of its articles still has an embedding.
---     Whole stories only: one UPDATE per story, and the 30-day rule is checked
---     again inside it, so a story that just gained a recent article keeps all
---     of its embeddings. Articles in no story are never touched. Idempotent.
---     NULL, NULL = everything, no time cap (SQL Editor only).
+--       it was first seen 7+ days ago (the Judge window).
+--     Stories whose latest_article_published_at is newer than 30 days are not
+--     even looked at (the column equals the newest published_at on every PROD
+--     story; the UPDATE checks the articles themselves). Whole stories only: the
+--     30-day rule is checked inside the UPDATE, against the story's articles as
+--     they are then. Articles in no story are never touched. Idempotent.
+--     Looks at up to p_max_stories stories per call and stops after p_max_ms;
+--     next_story_id is the cursor for the next call, more_pending = call again.
+--     0 (or NULL), NULL, NULL = everything in one call (SQL Editor only).
 --   Runs on Sundays (UTC) from every RSS run (scripts/rss/story-maintenance.js):
---   the first Sunday run does the week's work, later ones find nothing.
+--   the first Sunday run does the week's work, later ones find nothing to clear.
 --   The freed space is reused by new rows; the file only shrinks after the
 --   one-time VACUUM FULL articles in the ADO-646 runbook.
 -- APPLY: paste the whole file into the Supabase SQL Editor (TEST, then PROD).
@@ -47,7 +56,7 @@
 -- EXPECT: last result, one row: retired_col = 1, retire_fn = 1,
 --   anon_can_retire = false, service_can_retire = true.
 -- ROLLBACK: first revert the ADO-646 code, then BEGIN;
---   DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(integer, integer);
+--   DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(bigint, integer, integer);
 --   ALTER TABLE public.articles DROP COLUMN IF EXISTS embedding_retired_at;
 --   COMMIT; NOTIFY pgrst, 'reload schema';
 --   Retired embeddings are gone. To get them back, drop the column (above) and
@@ -64,10 +73,11 @@ COMMENT ON COLUMN public.articles.embedding_retired_at IS
   'ADO-646: when retire_old_article_embeddings() cleared embedding_v1 (its story went 30+ days without a new article). NULL = never retired. The RSS run does not re-embed retired articles.';
 
 CREATE OR REPLACE FUNCTION public.retire_old_article_embeddings(
-  p_max_stories INTEGER DEFAULT 2000,
-  p_max_ms      INTEGER DEFAULT 3000
+  p_after_story_id BIGINT  DEFAULT 0,
+  p_max_stories    INTEGER DEFAULT 5000,
+  p_max_ms         INTEGER DEFAULT 3000
 )
-RETURNS TABLE (stories_cleared INTEGER, articles_cleared INTEGER, took_ms INTEGER, more_pending BOOLEAN)
+RETURNS TABLE (stories_cleared INTEGER, articles_cleared INTEGER, took_ms INTEGER, more_pending BOOLEAN, next_story_id BIGINT)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
@@ -89,33 +99,30 @@ BEGIN
   stories_cleared  := 0;
   articles_cleared := 0;
   more_pending     := false;
+  next_story_id    := COALESCE(p_after_story_id, 0);
 
   FOR v_story IN
-    SELECT asg.story_id
-      FROM public.article_story asg
-      JOIN public.articles a ON a.id = asg.article_id
-      JOIN public.stories s  ON s.id = asg.story_id
-     WHERE s.first_seen_at < v_judge_since                    -- NULL first_seen_at: never
-     GROUP BY asg.story_id
-    HAVING MAX(COALESCE(a.published_at, a.created_at)) < v_old_before
-       AND bool_or(a.embedding_v1 IS NOT NULL)                -- reads the null bitmap only
-     ORDER BY asg.story_id
+    SELECT s.id
+      FROM public.stories s
+     WHERE s.id > COALESCE(p_after_story_id, 0)
+       AND s.first_seen_at < v_judge_since                     -- NULL first_seen_at: never
+       AND s.latest_article_published_at < v_old_before        -- quick filter; the UPDATE decides
+     ORDER BY s.id
      LIMIT p_max_stories
   LOOP
-    -- The whole story in one statement. The 30-day rule is checked again here,
-    -- against the story's articles as they are now.
+    -- The whole story in one statement, or none of it.
     UPDATE public.articles a
        SET embedding_v1 = NULL,
            embedding_retired_at = now()
       FROM public.article_story asg
-     WHERE asg.story_id = v_story.story_id
+     WHERE asg.story_id = v_story.id
        AND a.id = asg.article_id
        AND a.embedding_v1 IS NOT NULL
        AND NOT EXISTS (
          SELECT 1
            FROM public.article_story x
            JOIN public.articles b ON b.id = x.article_id
-          WHERE x.story_id = v_story.story_id
+          WHERE x.story_id = v_story.id
             AND COALESCE(b.published_at, b.created_at) >= v_old_before
        );
     GET DIAGNOSTICS v_n = ROW_COUNT;
@@ -123,7 +130,8 @@ BEGIN
       stories_cleared  := stories_cleared + 1;
       articles_cleared := articles_cleared + v_n;
     END IF;
-    v_seen := v_seen + 1;
+    v_seen        := v_seen + 1;
+    next_story_id := v_story.id;
 
     IF clock_timestamp() - t0 >= p_max_ms * INTERVAL '1 millisecond' THEN
       more_pending := true;
@@ -137,11 +145,11 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION public.retire_old_article_embeddings(integer, integer) IS
-  'ADO-646: sets articles.embedding_v1 = NULL (and embedding_retired_at) for ALL articles of stories whose newest article is 30+ days old and that were first seen 7+ days ago. Whole stories only; at most p_max_stories per call, stopping after p_max_ms; NULL = no limit. more_pending = call again. Caller: scripts/rss/story-maintenance.js (Sunday RSS runs). service_role only.';
+COMMENT ON FUNCTION public.retire_old_article_embeddings(bigint, integer, integer) IS
+  'ADO-646: sets articles.embedding_v1 = NULL (and embedding_retired_at) for ALL articles of stories whose newest article is 30+ days old and that were first seen 7+ days ago. Whole stories only. Walks stories by id after p_after_story_id: at most p_max_stories per call, stopping after p_max_ms; NULL = no limit. Returns next_story_id (the cursor for the next call) and more_pending. Caller: scripts/rss/story-maintenance.js (Sunday RSS runs). service_role only.';
 
-REVOKE ALL ON FUNCTION public.retire_old_article_embeddings(integer, integer) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.retire_old_article_embeddings(integer, integer) TO service_role;
+REVOKE ALL ON FUNCTION public.retire_old_article_embeddings(bigint, integer, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.retire_old_article_embeddings(bigint, integer, integer) TO service_role;
 
 COMMIT;
 
@@ -151,6 +159,6 @@ NOTIFY pgrst, 'reload schema';
 SELECT
   (SELECT COUNT(*) FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'articles' AND column_name = 'embedding_retired_at')::int AS retired_col,
-  (SELECT COUNT(*) FROM pg_proc WHERE oid = to_regprocedure('public.retire_old_article_embeddings(integer, integer)'))::int AS retire_fn,
-  has_function_privilege('anon', 'public.retire_old_article_embeddings(integer, integer)', 'EXECUTE') AS anon_can_retire,
-  has_function_privilege('service_role', 'public.retire_old_article_embeddings(integer, integer)', 'EXECUTE') AS service_can_retire;
+  (SELECT COUNT(*) FROM pg_proc WHERE oid = to_regprocedure('public.retire_old_article_embeddings(bigint, integer, integer)'))::int AS retire_fn,
+  has_function_privilege('anon', 'public.retire_old_article_embeddings(bigint, integer, integer)', 'EXECUTE') AS anon_can_retire,
+  has_function_privilege('service_role', 'public.retire_old_article_embeddings(bigint, integer, integer)', 'EXECUTE') AS service_can_retire;

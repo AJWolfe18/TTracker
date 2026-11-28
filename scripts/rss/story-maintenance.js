@@ -18,14 +18,16 @@
 import { recordSkip, PIPELINES, REASONS } from '../lib/skip-reasons.js';
 import { drainBatches } from '../lib/batched-rpc.js';
 
-// p_max_ms keeps each call ~3 s whatever a row costs; the row caps only bound one call's scan.
+// p_max_ms keeps each call ~3 s whatever a row costs; the row caps only bound one call.
 const AGING = { fn: 'age_story_lifecycle_states', args: { p_max_rows: 2000, p_max_ms: 3000 } };
-const RETIRE = { fn: 'retire_old_article_embeddings', args: { p_max_stories: 2000, p_max_ms: 3000 } };
+const RETIRE = {
+  fn: 'retire_old_article_embeddings',
+  args: { p_after_story_id: 0, p_max_stories: 5000, p_max_ms: 3000 },
+  cursor: { arg: 'p_after_story_id', column: 'next_story_id' },
+};
 
-// Time for the whole housekeeping: up to a minute, but at least 10 s even when the run
-// itself ran long, so aging never stalls behind a slow clustering phase.
+// The housekeeping never takes more than a minute of the run.
 const MAX_BUDGET_MS = 60 * 1000;
-const MIN_BUDGET_MS = 10 * 1000;
 
 /** Sunday in UTC: the weekly embedding retirement day. */
 export function isRetireDay(date) {
@@ -54,17 +56,21 @@ async function runStep(supabase, step, job, { budgetMs, now, log }) {
 }
 
 /**
- * Aging first (every run), then the Sunday retirement with whatever time is left.
- * @param {number} opts.endBy  epoch ms the housekeeping should finish by
+ * Aging every run; on Sundays also the embedding retirement. The time until endBy (at most
+ * a minute) is shared: each step may use an equal part of what is left, so a long aging
+ * backlog cannot starve the retirement, and time a step does not need passes to the next.
+ * @param {number} opts.endBy  epoch ms the housekeeping must finish by
  * @returns {Promise<{aging: object, retire?: object}>}
  */
 export async function runStoryMaintenance(supabase, { endBy, now = Date.now, log = () => {} }) {
   const start = now();
-  const deadline = start + Math.min(MAX_BUDGET_MS, Math.max(MIN_BUDGET_MS, endBy - start));
-  const left = () => deadline - now();
-  const results = { aging: await runStep(supabase, 'aging', AGING, { budgetMs: left(), now, log }) };
-  if (isRetireDay(new Date(start))) {
-    results.retire = await runStep(supabase, 'retire_embeddings', RETIRE, { budgetMs: left(), now, log });
+  const deadline = Math.min(endBy, start + MAX_BUDGET_MS);
+  const steps = [{ key: 'aging', step: 'aging', job: AGING }];
+  if (isRetireDay(new Date(start))) steps.push({ key: 'retire', step: 'retire_embeddings', job: RETIRE });
+  const results = {};
+  for (const [i, { key, step, job }] of steps.entries()) {
+    const budgetMs = (deadline - now()) / (steps.length - i);
+    results[key] = await runStep(supabase, step, job, { budgetMs, now, log });
   }
   return results;
 }
