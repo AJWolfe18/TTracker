@@ -111,8 +111,8 @@ npm run qa:integration
 
 ### Database
 ```bash
-# Apply migrations
-node scripts/apply-migrations.js
+# Apply a migration: paste the file into the Supabase SQL Editor (TEST, then PROD),
+# following the APPLY note in its header
 
 # Query via Supabase MCP tools (in Claude)
 # SELECT * FROM stories WHERE status = 'active' LIMIT 10;

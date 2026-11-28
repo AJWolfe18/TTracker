@@ -1,16 +1,13 @@
 name: RSS Pipeline Health Check
 
 on:
-  push:
-    paths:
-      - 'scripts/seed-fetch-jobs.js'
-      - 'scripts/rss/**'
-      - 'migrations/**'
+  # ADO-653: no push trigger. It existed to re-run the job-queue preflight after a change; that check is
+  # gone, and every check left reads PROD on a schedule or the daily dispatch.
   schedule:
     - cron: '41 */6 * * *'  # Every 6 hours (off-peak minute)
   # ADO-639: the Netlify scheduled function netlify/functions/health-check-trigger.mjs dispatches this
   # workflow on main once a day at 13:23 UTC. That run (or a manual one) does the two daily checks below;
-  # push runs skip them, and scheduled runs only offer to do them after 14:00 UTC as a backup (the
+  # scheduled runs only offer to do them after 14:00 UTC as a backup (the
   # "Daily run watchdog" step). Each daily check runs once per day whichever run starts it: it claims the
   # day in the database first (daily_check_claims, migration 139, ADO-645).
   workflow_dispatch:
@@ -22,7 +19,7 @@ on:
         default: false
 
 jobs:
-  preflight:
+  health-check:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,26 +36,13 @@ jobs:
       
       - name: Install dependencies
         run: npm ci
-      
-      - name: Run preflight check
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_TEST_URL || secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_TEST_SERVICE_KEY || secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: |
-          echo "🚀 Running preflight check..."
-          node scripts/preflight-check.js
 
-      - name: Check job queue state
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_TEST_URL || secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_TEST_SERVICE_KEY || secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: |
-          echo "📊 Checking job queue state..."
-          node scripts/diagnose-job-queue.js
+      # ADO-653: the job-queue checks (preflight-check.js, diagnose-job-queue.js) were removed with the
+      # queue (TTRC-266 retired it; migration 145 drops it). Every check below tests the current pipeline.
 
       # ADO-586: alert when a Claude routine has gone silent (Judge, Stories; ADO-624 added SCOTUS,
       # EO, Pardons and the Election front agent). It reads PROD, so it
-      # runs on main only: a push or a manual run on test skips it and never touches PROD.
+      # runs on main only: a manual run on test skips it and never touches PROD.
       # The script exits 1 only when the check could not run at all (missing credentials, crash,
       # npm ci failed). continue-on-error keeps the health check green, and the next step reports
       # that failure to Discord: a dead monitor must never be silent.

@@ -96,39 +96,6 @@ async function checkDatabaseAccess() {
 }
 
 /**
- * ADO-285: Check job queue gate - ensure no conflicting enrichment jobs running
- * Narrows to story_enrich/story_cluster jobs, checks run_at <= now()
- */
-async function checkJobQueueGate() {
-  console.log('🔒 Checking job queue gate...');
-
-  const now = new Date().toISOString();
-  const { data: runningJobs, error } = await supabase
-    .from('job_queue')
-    .select('id, job_type, status, run_at')
-    .in('job_type', ['story_enrich', 'story_cluster'])
-    .or('status.eq.processing,status.eq.pending')
-    .lte('run_at', now);
-
-  if (error) {
-    console.warn(`   ⚠️ Could not check job queue: ${error.message}`);
-    return true; // Continue anyway, just warn
-  }
-
-  if (runningJobs && runningJobs.length > 0) {
-    console.log(`   ⚠️ Found ${runningJobs.length} pending/running enrichment jobs:`);
-    runningJobs.slice(0, 3).forEach(j => {
-      console.log(`      - ${j.job_type} (${j.status})`);
-    });
-    console.log('   Consider waiting for jobs to complete for reliable test results.\n');
-    return false; // Gate failed
-  }
-
-  console.log('   ✓ No conflicting enrichment jobs\n');
-  return true;
-}
-
-/**
  * ADO-285: Get deterministic test cohort
  * With --force: any enriched stories
  * Without --force: only stories past cooldown period
@@ -175,12 +142,6 @@ async function testSpicyPrompts() {
   if (!accessOk) {
     console.error('❌ Database access check failed. Aborting.\n');
     process.exit(1);
-  }
-
-  // ADO-285: Check job queue gate
-  const gateOk = await checkJobQueueGate();
-  if (!gateOk && !forceMode) {
-    console.log('💡 Use --force to run tests anyway\n');
   }
 
   // ADO-285: Get deterministic test cohort

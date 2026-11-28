@@ -364,7 +364,7 @@ async function handleFetchFeed(job, db) {
           articlesProcessed++;
           if (result.is_new) {
             articlesCreated++;
-          } else if (result.enqueued) {
+          } else if (!result.skipped) {
             articlesUpdated++;
           }
         } catch (error) {
@@ -537,7 +537,7 @@ async function processArticleItemAtomic(item, feedUrl, sourceName, feedId, db, m
     throw e;
   }
 
-  // Use atomic database function for upsert + enqueue
+  // Atomic upsert. The RPC keeps its old name; since migration 145 (ADO-653) it no longer enqueues jobs.
   const { data: result, error } = await db
     .rpc('upsert_article_and_enqueue_jobs', {
       p_url: articleUrl,
@@ -561,15 +561,13 @@ async function processArticleItemAtomic(item, feedUrl, sourceName, feedId, db, m
   }
 
   // Result is now a JSONB object, not an array
-  const { article_id, is_new, job_enqueued, job_id } = result;
+  const { article_id, is_new } = result;
 
   return {
     is_new,
-    enqueued: job_enqueued,
     article_id,
     url: articleUrl,
-    title: title,
-    job_id: job_id
+    title: title
   };
 }
 

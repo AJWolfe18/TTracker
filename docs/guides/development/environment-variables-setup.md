@@ -210,9 +210,6 @@ Before running RSS system:
 # Test local connection to TEST database
 node scripts/verify-test-schema.js
 
-# Run E2E test locally (requires .env)
-NODE_ENV=test node scripts/test-rss-pipeline.js
-
 # Check what tables exist
 node scripts/check-schema.js
 ```

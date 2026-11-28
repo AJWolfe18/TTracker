@@ -282,7 +282,7 @@ for (const ctx of [undefined, null, {}, { deploy: null }, { deploy: { context: '
   assert.ok(wf.indexOf('- name: Discord alert (daily checks ran from the backup run)') > wf.indexOf('id: stories_review'), 'pinged after both checks');
   // the job passes the force input on to both daily steps, which time out well inside the 30-minute
   // stale-claim takeover
-  const jobEnv = wf.slice(wf.indexOf('  preflight:'), wf.indexOf('    steps:'));
+  const jobEnv = wf.slice(wf.indexOf('  health-check:'), wf.indexOf('    steps:'));
   assert.match(jobEnv, /\n    env:\n(\s+#.*\n)*\s+DAILY_CHECK_FORCE: \$\{\{ inputs\.force && '1' \|\| '' \}\}\n/, 'job-level force env');
   for (const id of ['ingest_health', 'stories_review']) {
     const start = wf.indexOf(`id: ${id}`);
