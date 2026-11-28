@@ -31,8 +31,11 @@
 --      then the view, the dead RPCs, the table and its trigger functions are
 --      dropped. No CASCADE: anything else that depends on them makes the
 --      migration fail instead of disappearing with it.
--- APPLY: paste the whole file into the Supabase SQL Editor (TEST, then PROD),
---   between RSS runs. Confirm the "destructive operation" prompt. Idempotent.
+-- APPLY: ONLY AFTER this change's rss-health-check.yml is on main. Until then
+--   the scheduled health check on main runs scripts/preflight-check.js against
+--   TEST and goes red every 6 hours once the RPCs are gone. Then paste the
+--   whole file into the Supabase SQL Editor (TEST, then PROD), between RSS
+--   runs. Confirm the "destructive operation" prompt. Idempotent.
 --   On any error run ROLLBACK; alone, read the message (it names what still
 --   uses the queue) and stop. Undeploy the rss-enqueue and queue-stats edge
 --   functions afterwards (their code was removed from the repo; they only
@@ -282,7 +285,7 @@ BEGIN
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-     AND p.prosrc ILIKE '%job_queue%'
+     AND position('job_queue' IN lower(p.prosrc)) > 0
      AND NOT (n.nspname = 'public'
               AND p.proname = ANY (v_rpcs || ARRAY['trigger_enqueue_clustering', 'enqueue_clustering_job']));
   IF v_users IS NOT NULL THEN
@@ -325,7 +328,7 @@ SELECT
                       'job_queue_sync_legacy_type', 'trigger_enqueue_clustering', 'enqueue_clustering_job'))::int
                                                                                          AS dead_functions_left,
   (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prosrc ILIKE '%job_queue%')::int
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND position('job_queue' IN lower(p.prosrc)) > 0)::int
                                                                                          AS functions_mentioning_job_queue,
   EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trigger_enqueue_clustering')          AS articles_enqueue_trigger,
   (SELECT count(*) FROM pg_proc
