@@ -358,7 +358,7 @@ await test('143 verify query: column and function in, service role only; re-run 
 await test('whole stories only, the 30-day threshold and the 7-day Judge guard', async () => {
   const { db } = await retireDb();
   const r = await retire(db, null, null);
-  assert.deepEqual([r.stories_cleared, r.articles_cleared, r.more_pending], [RETIRED_STORIES, RETIRED_ARTICLES, false]);
+  assert.deepEqual([r.stories_cleared, r.embeddings_cleared, r.articles_stamped, r.more_pending], [RETIRED_STORIES, RETIRED_ARTICLES, RETIRED_ARTICLES, false]);
   const left = await withEmbedding(db);
   for (const id of ['a1', 'a2', 'a3', 'e1']) assert.ok(!left.has(id), `${id} retired`);
   for (const id of ['b1', 'b2']) assert.ok(left.has(id), `${id} kept: its story has a 29-day-old article`);
@@ -376,12 +376,12 @@ await test('pages of 4 stories by cursor: never a partly retired story, more_pen
   let stories = 0; let articles = 0; let calls = 0; let row = { next_story_id: 0 };
   do {
     row = await retire(db, 4, null, row.next_story_id);
-    stories += row.stories_cleared; articles += row.articles_cleared; calls += 1;
+    stories += row.stories_cleared; articles += row.embeddings_cleared; calls += 1;
     assert.ok(row.stories_cleared <= 4);
     assert.deepEqual(await splitStories(db), [], `after call ${calls}`);
   } while (row.more_pending && calls < 20);
   assert.deepEqual([stories, articles], [RETIRED_STORIES, RETIRED_ARTICLES]);
-  assert.equal(calls, 9, '33 stories pass the quick filter (1, 4, 5, 100-129): 8 full pages + 1');
+  assert.equal(calls, 10, '36 stories (1-6, 100-129) at 4 per page = 9 full pages + 1 that finds none');
   assert.equal(Number(row.next_story_id), 129);
 });
 
@@ -389,25 +389,52 @@ await test('idempotent: a second run clears nothing', async () => {
   const { db } = await retireDb();
   await retire(db, null, null);
   const again = await retire(db, 200, 3000);
-  assert.deepEqual([again.stories_cleared, again.articles_cleared, again.more_pending], [0, 0, false]);
+  assert.deepEqual([again.stories_cleared, again.embeddings_cleared, again.articles_stamped, again.more_pending], [0, 0, 0, false]);
 });
 
+await test('a story whose articles have no published_at is judged by created_at (cached latest_article_published_at is NULL)', async () => {
+  const { db } = await retireDb();
+  await db.exec(String.raw`insert into public.stories(id, first_seen_at, latest_article_published_at) values (7, now() - interval '60 days', null);
+    insert into public.articles(id, published_at, created_at, embedding_v1) values
+      ('g1', null, now() - interval '45 days', '[1,0,0]'), ('g2', null, now() - interval '40 days', '[0,1,0]');
+    insert into public.article_story values ('g1', 7), ('g2', 7);`);
+  await retire(db, null, null);
+  const left = await withEmbedding(db);
+  assert.ok(!left.has('g1') && !left.has('g2'), 'both retired');
+});
+
+await test('every article of a retired story is stamped, even one that never had an embedding; old stamps are kept', async () => {
+  const { db } = await retireDb();
+  await db.exec(String.raw`insert into public.articles(id, published_at, created_at, embedding_v1) values
+      ('a5', now() - interval '45 days', now() - interval '45 days', null);
+    insert into public.article_story values ('a5', 1);
+    update public.articles set embedding_v1 = null, embedding_retired_at = '2026-01-01T00:00:00Z' where id = 'a3';`);
+  const r = await retire(db, null, null);
+  assert.equal(r.stories_cleared, RETIRED_STORIES);
+  assert.equal(r.embeddings_cleared, RETIRED_ARTICLES - 1, 'a3 had no vector left, a5 never had one');
+  assert.equal(r.articles_stamped, RETIRED_ARTICLES, 'a5 stamped; a3 already was');
+  const stamps = Object.fromEntries((await many(db, "select id, embedding_retired_at::text t from public.articles where id in ('a3', 'a5')")).map((x) => [x.id, x.t]));
+  assert.match(stamps.a3, /^2026-01-01/, 'an existing stamp is kept');
+  assert.ok(stamps.a5, 'the never-embedded article is stamped, so the RSS run will not embed it');
+  const again = await retire(db, null, null);
+  assert.deepEqual([again.stories_cleared, again.embeddings_cleared, again.articles_stamped], [0, 0, 0]);
+});
 await test('time cap: stops after the first slow story, which is fully retired', async () => {
   const { db } = await retireDb();
   await db.exec(String.raw`create function public.slow_row() returns trigger language plpgsql as $$
     begin perform pg_sleep(0.01); return new; end $$;
     create trigger slow before update on public.articles for each row execute function public.slow_row();`);
   const r = await retire(db, 200, 5);
-  assert.deepEqual([r.stories_cleared, r.articles_cleared, r.more_pending, Number(r.next_story_id)], [1, 3, true, 1], 'story 1 (3 articles) goes first');
+  assert.deepEqual([r.stories_cleared, r.embeddings_cleared, r.more_pending, Number(r.next_story_id)], [1, 3, true, 1], 'story 1 (3 articles) goes first');
   assert.deepEqual(await splitStories(db), []);
   await db.exec('drop trigger slow on public.articles');
   const rest = await retire(db, 200, 3000, r.next_story_id);
   assert.deepEqual([rest.stories_cleared, rest.more_pending], [RETIRED_STORIES - 1, false], 'the next call continues after story 1');
 });
 
-await test('a fresh article the quick filter has not seen yet still keeps the whole story (the UPDATE checks)', async () => {
+await test('a fresh article keeps the whole story, whatever latest_article_published_at says', async () => {
   const { db } = await retireDb();
-  // Story 1 was all old; a fresh article attaches but latest_article_published_at still says old.
+  // Story 1 was all old; a fresh article attaches but the cached latest_article_published_at still says old.
   await db.exec("insert into public.articles(id, published_at, embedding_v1) values ('a4', now(), '[9,9,9]'); insert into public.article_story values ('a4', 1);");
   await retire(db, null, null);
   const left = await withEmbedding(db);
@@ -442,10 +469,10 @@ await test('recompute_story_centroids skips fully retired stories and still reco
 
 await test('HOT: after 141, retiring updates are HOT; with the article HNSW index they are not', async () => {
   const after = await retireDb();
-  const a = await updateStats(after.db, 'articles', 'select * from public.retire_old_article_embeddings(null, null)');
-  assert.deepEqual([a.result.articles_cleared, a.upd, a.hot], [RETIRED_ARTICLES, RETIRED_ARTICLES, RETIRED_ARTICLES]);
+  const a = await updateStats(after.db, 'articles', 'select * from public.retire_old_article_embeddings(0, null, null)');
+  assert.deepEqual([a.result.embeddings_cleared, a.upd, a.hot], [RETIRED_ARTICLES, RETIRED_ARTICLES, RETIRED_ARTICLES]);
   const before = await retireDb({ with141: false });
-  const b = await updateStats(before.db, 'articles', 'select * from public.retire_old_article_embeddings(null, null)');
+  const b = await updateStats(before.db, 'articles', 'select * from public.retire_old_article_embeddings(0, null, null)');
   assert.deepEqual([b.upd, b.hot], [RETIRED_ARTICLES, 0]);
 });
 

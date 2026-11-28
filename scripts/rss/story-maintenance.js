@@ -18,7 +18,8 @@
 import { recordSkip, PIPELINES, REASONS } from '../lib/skip-reasons.js';
 import { drainBatches } from '../lib/batched-rpc.js';
 
-// p_max_ms keeps each call ~3 s whatever a row costs; the row caps only bound one call.
+// p_max_ms keeps each call ~3 s whatever a row costs (less when the budget is nearly
+// spent: scripts/lib/batched-rpc.js); the row caps only bound one call.
 const AGING = { fn: 'age_story_lifecycle_states', args: { p_max_rows: 2000, p_max_ms: 3000 } };
 const RETIRE = {
   fn: 'retire_old_article_embeddings',
@@ -38,11 +39,6 @@ async function runStep(supabase, step, job, { budgetMs, now, log }) {
   const skip = (reason, metadata) => recordSkip(supabase, {
     pipeline: PIPELINES.STORY_MAINTENANCE, reason, entity_type: 'pipeline', entity_id: step, metadata,
   });
-  if (budgetMs <= 0) {
-    log(`[story-maintenance] ${step}: no time left this run`);
-    await skip(REASONS.MAINTENANCE_BEHIND, { step, calls: 0 });
-    return { step, pending: true, calls: 0 };
-  }
   try {
     const result = await drainBatches(supabase, job, { budgetMs, now });
     log(`[story-maintenance] ${step}: ${JSON.stringify(result)}`);

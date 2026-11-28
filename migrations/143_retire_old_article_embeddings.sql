@@ -29,17 +29,20 @@
 --   - retire_old_article_embeddings(p_after_story_id, p_max_stories, p_max_ms):
 --     walks stories in id order after p_after_story_id (cursor pagination: on
 --     PROD any full candidate scan costs 1-3 s, so each call continues where the
---     last one stopped instead of searching again). For each story, in one
---     UPDATE, sets embedding_v1 = NULL on ALL of its articles when
---       its newest article (published_at, else created_at) is 30+ days old, AND
---       it was first seen 7+ days ago (the Judge window).
---     Stories whose latest_article_published_at is newer than 30 days are not
---     even looked at (the column equals the newest published_at on every PROD
---     story; the UPDATE checks the articles themselves). Whole stories only: the
---     30-day rule is checked inside the UPDATE, against the story's articles as
---     they are then. Articles in no story are never touched. Idempotent.
+--     last one stopped instead of searching again). For each story ONE statement
+--     decides and writes, so the rule lives in one place. A story is retirable
+--     when it was first seen 7+ days ago (the Judge window) AND its newest
+--     article, by published_at else created_at, is 30+ days old (read from the
+--     articles themselves, never from a cached column). Then EVERY article of
+--     the story is retired: embedding_v1 = NULL, and embedding_retired_at set
+--     (kept if already set), including articles that never had an embedding,
+--     so the RSS run never embeds them either. Whole stories only, checked
+--     against the articles as they are at that moment. Articles in no story are
+--     never touched. Idempotent: a second pass finds nothing to change.
 --     Looks at up to p_max_stories stories per call and stops after p_max_ms;
 --     next_story_id is the cursor for the next call, more_pending = call again.
+--     embeddings_cleared counts vectors set to NULL, articles_stamped counts
+--     rows that got embedding_retired_at.
 --     0 (or NULL), NULL, NULL = everything in one call (SQL Editor only).
 --   Runs on Sundays (UTC) from every RSS run (scripts/rss/story-maintenance.js):
 --   the first Sunday run does the week's work, later ones find nothing to clear.
@@ -70,25 +73,35 @@ SET LOCAL lock_timeout = '5s';
 ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS embedding_retired_at TIMESTAMPTZ;
 
 COMMENT ON COLUMN public.articles.embedding_retired_at IS
-  'ADO-646: when retire_old_article_embeddings() cleared embedding_v1 (its story went 30+ days without a new article). NULL = never retired. The RSS run does not re-embed retired articles.';
+  'ADO-646: when retire_old_article_embeddings() retired the article (its whole story went 30+ days without a new article): embedding_v1 is NULL from then on. NULL = never retired. The RSS run never embeds a retired article.';
 
-CREATE OR REPLACE FUNCTION public.retire_old_article_embeddings(
+-- The return columns changed while this migration was in review; CREATE OR REPLACE cannot change them.
+DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(integer, integer);
+DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(bigint, integer, integer);
+
+CREATE FUNCTION public.retire_old_article_embeddings(
   p_after_story_id BIGINT  DEFAULT 0,
   p_max_stories    INTEGER DEFAULT 5000,
   p_max_ms         INTEGER DEFAULT 3000
 )
-RETURNS TABLE (stories_cleared INTEGER, articles_cleared INTEGER, took_ms INTEGER, more_pending BOOLEAN, next_story_id BIGINT)
+RETURNS TABLE (
+  stories_cleared    INTEGER,  -- stories with at least one article changed
+  embeddings_cleared INTEGER,  -- vectors set to NULL
+  articles_stamped   INTEGER,  -- rows that got embedding_retired_at
+  took_ms            INTEGER,
+  more_pending       BOOLEAN,
+  next_story_id      BIGINT    -- cursor: pass it as p_after_story_id next time
+)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-  t0            TIMESTAMPTZ := clock_timestamp();
-  v_old_before  TIMESTAMPTZ := now() - INTERVAL '30 days';  -- newest article older than this
-  v_judge_since TIMESTAMPTZ := now() - INTERVAL '7 days';   -- Judge window: never touched
-  v_story       RECORD;
-  v_seen        INTEGER := 0;
-  v_n           INTEGER;
+  t0          TIMESTAMPTZ := clock_timestamp();
+  v_story_id  BIGINT;
+  v_seen      INTEGER := 0;
+  v_cleared   INTEGER;
+  v_stamped   INTEGER;
 BEGIN
   -- NULL means no limit (a NULL comparison skips the check)
   IF p_max_stories < 1 OR p_max_ms < 1 THEN
@@ -96,42 +109,56 @@ BEGIN
       p_max_stories, p_max_ms USING ERRCODE = '22023';
   END IF;
 
-  stories_cleared  := 0;
-  articles_cleared := 0;
-  more_pending     := false;
-  next_story_id    := COALESCE(p_after_story_id, 0);
+  stories_cleared    := 0;
+  embeddings_cleared := 0;
+  articles_stamped   := 0;
+  more_pending       := false;
+  next_story_id      := COALESCE(p_after_story_id, 0);
 
-  FOR v_story IN
-    SELECT s.id
-      FROM public.stories s
+  FOR v_story_id IN
+    SELECT s.id FROM public.stories s
      WHERE s.id > COALESCE(p_after_story_id, 0)
-       AND s.first_seen_at < v_judge_since                     -- NULL first_seen_at: never
-       AND s.latest_article_published_at < v_old_before        -- quick filter; the UPDATE decides
      ORDER BY s.id
      LIMIT p_max_stories
   LOOP
-    -- The whole story in one statement, or none of it.
-    UPDATE public.articles a
-       SET embedding_v1 = NULL,
-           embedding_retired_at = now()
-      FROM public.article_story asg
-     WHERE asg.story_id = v_story.id
-       AND a.id = asg.article_id
-       AND a.embedding_v1 IS NOT NULL
-       AND NOT EXISTS (
-         SELECT 1
-           FROM public.article_story x
-           JOIN public.articles b ON b.id = x.article_id
-          WHERE x.story_id = v_story.id
-            AND COALESCE(b.published_at, b.created_at) >= v_old_before
-       );
-    GET DIAGNOSTICS v_n = ROW_COUNT;
-    IF v_n > 0 THEN
-      stories_cleared  := stories_cleared + 1;
-      articles_cleared := articles_cleared + v_n;
+    -- The rule and the write in one statement: the whole story, or none of it.
+    WITH members AS (
+      SELECT a.id,
+             a.embedding_v1 IS NOT NULL      AS has_vector,
+             a.embedding_retired_at IS NULL  AS unstamped,
+             COALESCE(a.published_at, a.created_at) AS article_at
+        FROM public.article_story x
+        JOIN public.articles a ON a.id = x.article_id
+       WHERE x.story_id = v_story_id
+    ),
+    retirable AS (
+      SELECT 1
+        FROM public.stories s
+       WHERE s.id = v_story_id
+         AND s.first_seen_at < now() - INTERVAL '7 days'                    -- Judge window (NULL: never)
+         AND (SELECT MAX(m.article_at) FROM members m) < now() - INTERVAL '30 days'
+    ),
+    changed AS (
+      UPDATE public.articles a
+         SET embedding_v1         = NULL,
+             embedding_retired_at = COALESCE(a.embedding_retired_at, now())
+        FROM members m
+       WHERE a.id = m.id
+         AND (m.has_vector OR m.unstamped)
+         AND EXISTS (SELECT 1 FROM retirable)
+      RETURNING m.has_vector, m.unstamped
+    )
+    SELECT COUNT(*) FILTER (WHERE has_vector), COUNT(*) FILTER (WHERE unstamped)
+      INTO v_cleared, v_stamped
+      FROM changed;
+
+    IF v_cleared + v_stamped > 0 THEN
+      stories_cleared := stories_cleared + 1;
     END IF;
+    embeddings_cleared := embeddings_cleared + v_cleared;
+    articles_stamped   := articles_stamped + v_stamped;
     v_seen        := v_seen + 1;
-    next_story_id := v_story.id;
+    next_story_id := v_story_id;
 
     IF clock_timestamp() - t0 >= p_max_ms * INTERVAL '1 millisecond' THEN
       more_pending := true;
@@ -146,8 +173,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.retire_old_article_embeddings(bigint, integer, integer) IS
-  'ADO-646: sets articles.embedding_v1 = NULL (and embedding_retired_at) for ALL articles of stories whose newest article is 30+ days old and that were first seen 7+ days ago. Whole stories only. Walks stories by id after p_after_story_id: at most p_max_stories per call, stopping after p_max_ms; NULL = no limit. Returns next_story_id (the cursor for the next call) and more_pending. Caller: scripts/rss/story-maintenance.js (Sunday RSS runs). service_role only.';
-
+  'ADO-646: retires EVERY article of each story first seen 7+ days ago whose newest article (published_at, else created_at) is 30+ days old: embedding_v1 = NULL, embedding_retired_at set (kept if set). Whole stories only, decided from the articles in the same statement. Walks stories by id after p_after_story_id: at most p_max_stories per call, stopping after p_max_ms; NULL = no limit. Returns embeddings_cleared, articles_stamped, next_story_id (cursor) and more_pending. Caller: scripts/rss/story-maintenance.js (Sunday RSS runs). service_role only.';
 REVOKE ALL ON FUNCTION public.retire_old_article_embeddings(bigint, integer, integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.retire_old_article_embeddings(bigint, integer, integer) TO service_role;
 

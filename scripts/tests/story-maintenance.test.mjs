@@ -9,7 +9,7 @@ process.env.OPENAI_API_KEY = process.env.OPENAI_API_KEY || 'test-key';
 
 import assert from 'node:assert/strict';
 import { runStoryMaintenance, isRetireDay } from '../rss/story-maintenance.js';
-import { drainBatches } from '../lib/batched-rpc.js';
+import { drainBatches, HEADROOM_MS } from '../lib/batched-rpc.js';
 import { PIPELINES, REASONS } from '../lib/skip-reasons.js';
 import { RSSTracker } from '../rss-tracker-supabase.js';
 
@@ -51,16 +51,16 @@ await test('isRetireDay is Sunday in UTC only', () => {
 
 await test('drainBatches repeats while more_pending and sums the numeric columns', async () => {
   const sb = fakeSupabase({ f: [batch(500, true), batch(500, true), batch(42, false)] });
-  const r = await drainBatches(sb, { fn: 'f', args: { p_max_rows: 500 } }, { budgetMs: 60_000 });
+  const r = await drainBatches(sb, { fn: 'f', args: { p_max_rows: 500, p_max_ms: 3000 } }, { budgetMs: 60_000, now: () => 0 });
   assert.deepEqual(r, { calls: 3, rows_changed: 1042, took_ms: 30, pending: false });
-  assert.deepEqual(sb.calls[0], { fn: 'f', args: { p_max_rows: 500 } });
+  assert.deepEqual(sb.calls[0], { fn: 'f', args: { p_max_rows: 500, p_max_ms: 3000 } });
 });
 
 await test('drainBatches stops when the budget is spent and says pending', async () => {
   let t = 0;
   const sb = fakeSupabase({ f: [() => { t += 4000; return batch(10, true); }] });
   const r = await drainBatches(sb, { fn: 'f', args: {} }, { budgetMs: 10_000, now: () => t });
-  assert.equal(r.calls, 3, '4 s per call: stops once 10 s are used');
+  assert.equal(r.calls, 2, '4 s per call: after 8 s only the 2 s headroom is left, so no third call');
   assert.equal(r.pending, true);
 });
 
@@ -70,6 +70,25 @@ await test('drainBatches throws the RPC error with what earlier calls applied', 
     (e) => e.code === '57014' && /statement timeout/.test(e.message) && e.applied.rows_changed === 5 && e.applied.calls === 1);
 });
 
+await test('drainBatches keeps to its budget: each call gets only the time left, minus the headroom', async () => {
+  let t = 0;
+  // Each call runs its full p_max_ms and then overruns by 500 ms (the row in progress).
+  const sb = fakeSupabase({ f: [() => { t += sb.calls.at(-1).args.p_max_ms + 500; return batch(1, true); }] });
+  const r = await drainBatches(sb, { fn: 'f', args: { p_max_ms: 3000 } }, { budgetMs: 60_000, now: () => t });
+  assert.equal(r.pending, true);
+  assert.ok(t <= 60_000, `used ${t} ms of a 60,000 ms budget`);
+  const given = sb.calls.map((c) => c.args.p_max_ms);
+  assert.ok(given.every((ms) => ms >= 1 && ms <= 3000));
+  assert.ok(given.at(-1) < 3000, 'the last call was cut to fit');
+  assert.ok(60_000 - t < 2000 + 3500, 'and the budget was used up to about the headroom');
+});
+
+await test('drainBatches with less than the headroom left does not call at all', async () => {
+  const sb = fakeSupabase({ f: [batch(1, false)] });
+  const r = await drainBatches(sb, { fn: 'f', args: { p_max_ms: 3000 } }, { budgetMs: HEADROOM_MS, now: () => 0 });
+  assert.deepEqual(r, { calls: 0, pending: true });
+  assert.equal(sb.calls.length, 0);
+});
 await test('Saturday: aging only, nothing recorded when it catches up', async () => {
   const sb = fakeSupabase({ age_story_lifecycle_states: [batch(3, false)] });
   const r = await runStoryMaintenance(sb, { endBy: SATURDAY + 60_000, now: () => SATURDAY });
@@ -86,8 +105,9 @@ await test('drainBatches with a cursor sends the cursor column of each row back 
     { data: [{ n: 3, more_pending: true, next_id: 95 }], error: null },
     { data: [{ n: 0, more_pending: false, next_id: 95 }], error: null },
   ] });
-  const r = await drainBatches(sb, { fn: 'f', args: { p_after: 0, p_max: 10 }, cursor: { arg: 'p_after', column: 'next_id' } }, { budgetMs: 60_000 });
-  assert.deepEqual(sb.calls.map((c) => c.args), [{ p_after: 0, p_max: 10 }, { p_after: 40, p_max: 10 }, { p_after: 95, p_max: 10 }]);
+  const r = await drainBatches(sb, { fn: 'f', args: { p_after: 0, p_max: 10, p_max_ms: 3000 }, cursor: { arg: 'p_after', column: 'next_id' } }, { budgetMs: 60_000, now: () => 0 });
+  assert.deepEqual(sb.calls.map((c) => c.args), [
+    { p_after: 0, p_max: 10, p_max_ms: 3000 }, { p_after: 40, p_max: 10, p_max_ms: 3000 }, { p_after: 95, p_max: 10, p_max_ms: 3000 }]);
   assert.deepEqual(r, { calls: 3, n: 5, pending: false });
 });
 
@@ -95,8 +115,8 @@ await test('Sunday: aging, then the embedding retirement, paging by story id', a
   const sb = fakeSupabase({
     age_story_lifecycle_states: [batch(0, false)],
     retire_old_article_embeddings: [
-      { data: [{ stories_cleared: 200, articles_cleared: 310, took_ms: 900, more_pending: true, next_story_id: 4100 }], error: null },
-      { data: [{ stories_cleared: 35, articles_cleared: 40, took_ms: 100, more_pending: false, next_story_id: 19700 }], error: null },
+      { data: [{ stories_cleared: 200, embeddings_cleared: 310, took_ms: 900, more_pending: true, next_story_id: 4100 }], error: null },
+      { data: [{ stories_cleared: 35, embeddings_cleared: 40, took_ms: 100, more_pending: false, next_story_id: 19700 }], error: null },
     ],
   });
   const r = await runStoryMaintenance(sb, { endBy: SUNDAY + 60_000, now: () => SUNDAY });
@@ -104,7 +124,7 @@ await test('Sunday: aging, then the embedding retirement, paging by story id', a
   assert.deepEqual(sb.calls[1].args, { p_after_story_id: 0, p_max_stories: 5000, p_max_ms: 3000 });
   assert.deepEqual(sb.calls[2].args, { p_after_story_id: 4100, p_max_stories: 5000, p_max_ms: 3000 });
   assert.equal(r.retire.stories_cleared, 235);
-  assert.equal(r.retire.articles_cleared, 350);
+  assert.equal(r.retire.embeddings_cleared, 350);
   assert.equal(r.retire.next_story_id, undefined, 'the cursor is not a total');
   assert.equal(r.retire.pending, false);
   assert.equal(sb.skips.length, 0);
@@ -114,7 +134,7 @@ await test('Sunday with an aging backlog: aging stops at half the time, the reti
   let t = SUNDAY;
   const sb = fakeSupabase({
     age_story_lifecycle_states: [() => { t += 6000; return batch(8, true); }],
-    retire_old_article_embeddings: [{ data: [{ stories_cleared: 3, articles_cleared: 4, took_ms: 10, more_pending: false, next_story_id: 9 }], error: null }],
+    retire_old_article_embeddings: [{ data: [{ stories_cleared: 3, embeddings_cleared: 4, took_ms: 10, more_pending: false, next_story_id: 9 }], error: null }],
   });
   const r = await runStoryMaintenance(sb, { endBy: SUNDAY + 20_000, now: () => t });
   assert.deepEqual([r.aging.calls, r.aging.pending], [2, true], 'half of 20 s: two 6 s calls');
