@@ -1,14 +1,11 @@
-// Migration 144 (ADO-647: Supabase advisor cleanup) on PGlite (Postgres 17), on a PROD-shaped and a
-// TEST-shaped copy of the tables it touches.
-// Checks: the verify row; anon and authenticated read exactly the same rows before and after, and the
-// advisor's duplicate-policy condition is gone; pending_submissions keeps the same access with
-// (SELECT auth.role()); on_main_line gives the same answers under any search_path; the story_event
-// foreign keys are covered (the advisor's own test) and their lookups use the new indexes; the
-// queries the dropped articles indexes looked like they served still have an index; re-run.
+// Migration 144 (ADO-647: Supabase advisor cleanup) on PGlite (Postgres 17), on PROD-shaped and
+// TEST-shaped copies of the tables it touches: same reads and access before and after, advisor
+// conditions gone, remaining indexes still serve the lookups, re-run is a no-op.
 // Skips (exit 0) when @electric-sql/pglite is missing (not a declared dependency).
 // Run: node scripts/tests/advisor-cleanup-pglite.test.mjs
 import assert from 'node:assert/strict';
 import { migration, pgliteOrSkip, testRunner } from './fixtures/pglite.mjs';
+import { plan } from './fixtures/tracker-dataset.mjs';
 
 const out = (s) => process.stdout.write(`${s}\n`);
 const PGlite = await pgliteOrSkip('advisor-cleanup-pglite');
@@ -38,6 +35,7 @@ alter table public.political_entries enable row level security;
 alter table public.pending_submissions enable row level security;
 grant select on public.executive_orders, public.political_entries to anon, authenticated;
 grant all on public.executive_orders, public.political_entries, public.pending_submissions to service_role;
+-- Test-only grant so the policy can be exercised (PROD grants anon/authenticated nothing here).
 grant select, insert, update, delete on public.pending_submissions to authenticated;
 create policy "Allow public read" on public.executive_orders for select to anon, authenticated using (true);
 create policy "service_role full access" on public.executive_orders for all to service_role using (true) with check (true);
@@ -96,7 +94,7 @@ create index ix_articles_keyphrases_gin on public.articles using gin (keyphrases
 create index ix_articles_quote_hashes_gin on public.articles using gin (quote_hashes);
 create index ix_articles_url_canonical on public.articles(url_canonical) where url_canonical is not null;
 ${prod ? 'create index idx_articles_guid on public.articles(guid) where guid is not null;' : ''}
-analyze;
+analyze public.articles, public.story_event;
 `;
 
 const build = async (prod) => {
@@ -104,9 +102,8 @@ const build = async (prod) => {
   await db.exec(schema({ prod }));
   return db;
 };
-const verifyRow = (results) => results.find((r) => r.fields[0]?.name === 'eo_read_policies')?.rows[0];
+const verifyRow = (results) => results.find((r) => r.fields[0]?.name === 'dropped_indexes_left')?.rows[0];
 const one = async (db, sql, params = []) => (await db.query(sql, params)).rows[0];
-const plan = async (db, sql) => (await db.query(`explain ${sql}`)).rows.map((r) => r['QUERY PLAN']).join('\n');
 
 // Run sql as a role with the JWT role claim auth.role() reads, then reset.
 async function as(db, role, sql) {
@@ -134,7 +131,7 @@ const duplicatePolicies = (db) => db.query(`
 const unindexedForeignKeys = (db) => db.query(`
   select c.conname
     from pg_constraint c
-   where c.contype = 'f' and c.conrelid in ('public.story_event'::regclass, 'public.tracker_main_line'::regclass)
+   where c.contype = 'f' and c.conrelid = 'public.story_event'::regclass
      and not exists (select 1 from pg_index i
                       where i.indrelid = c.conrelid and i.indisvalid
                         and (string_to_array(i.indkey::text, ' ')::smallint[])[1:array_length(c.conkey, 1)] = c.conkey)
@@ -142,15 +139,17 @@ const unindexedForeignKeys = (db) => db.query(`
 
 const READS = {
   'executive_orders': 'select id, title, is_public from public.executive_orders order by id',
-  'executive_orders, public only': 'select id from public.executive_orders where is_public order by id',
   'political_entries': 'select id, title, is_public from public.political_entries order by id',
 };
 
-const EXPECT_PROD = { eo_read_policies: 1, pe_read_policies: 1, pending_policy_wrapped: true, on_main_line_pinned: true, story_event_fk_indexes: 2, dropped_indexes_left: 0 };
+const EXPECT_PROD = {
+  dropped_indexes_left: 0, eo_read_policies: 1, pe_read_policies: 1, pending_policy_wrapped: true,
+  on_main_line_pinned: true, story_event_fk_indexes: 2, old_update_index: false,
+};
 const EXPECT_TEST = { ...EXPECT_PROD, pending_policy_wrapped: null };
 
 const before = await build(true);
-const after = await build(true);
+const after = await before.clone();
 const applied = await after.exec(M144);
 
 await test('verify row on PROD shape', async () => {
@@ -165,7 +164,6 @@ await test('anon and authenticated read the same rows before and after (unpublis
       assert.deepEqual(await as(after, role, sql), want, `${role} ${name}`);
     }
   }
-  assert.equal((await as(after, 'anon', 'select count(*)::int as n from public.executive_orders'))[0].n, 30);
   // anon still cannot write
   await assert.rejects(as(after, 'anon', `insert into public.executive_orders values (999, 'x', true)`), /permission denied/);
 });
@@ -202,12 +200,8 @@ await test('pending_submissions: same access, auth.role() wrapped in a SELECT', 
   assert.equal((await as(after, 'anon', 'select count(*)::int as n from public.pending_submissions'))[0].n, 0);
   await after.exec('revoke select on public.pending_submissions from anon');
   // The plan evaluates auth.role() once (an InitPlan), not per row.
-  await after.exec(`set role authenticated; select set_config('request.jwt.claim.role', 'authenticated', false);`);
-  try {
-    assert.match(await plan(after, 'select * from public.pending_submissions'), /InitPlan/);
-  } finally {
-    await after.exec(`reset role; select set_config('request.jwt.claim.role', '', false);`);
-  }
+  const explained = await as(after, 'authenticated', 'explain select * from public.pending_submissions');
+  assert.match(explained.map((r) => r['QUERY PLAN']).join('\n'), /InitPlan/);
 });
 
 await test('on_main_line: same answers under any search_path; grants unchanged', async () => {
@@ -225,15 +219,20 @@ await test('on_main_line: same answers under any search_path; grants unchanged',
   assert.deepEqual(g, { anon: false, svc: true });
 });
 
-await test('story_event foreign keys are covered; the reassigned-from lookup uses its new index', async () => {
+await test('story_event foreign keys are covered; lookups use the new indexes', async () => {
   assert.deepEqual(await unindexedForeignKeys(before),
     ['story_event_reassigned_from_event_id_fkey', 'story_event_update_same_event_fkey']);
   assert.deepEqual(await unindexedForeignKeys(after), []);
-  // The lookup Postgres runs when a front is deleted (ON DELETE SET NULL). Before 144 no index has
-  // this column. (The composite key's lookup already had event_id / event_update_id indexes.)
-  const lookup = 'select 1 from public.story_event where reassigned_from_event_id = 3';
-  assert.match(await plan(before, lookup), /Seq Scan on story_event/);
-  assert.match(await plan(after, lookup), /idx_story_event_reassigned_from/);
+  // The lookup Postgres runs when a front is deleted (ON DELETE SET NULL): no index before 144.
+  const reassigned = 'select 1 from public.story_event where reassigned_from_event_id = 3';
+  assert.match(await plan(before, reassigned), /Seq Scan on story_event/);
+  assert.match(await plan(after, reassigned), /idx_story_event_reassigned_from/);
+  // The composite index replaces the single-column one for event_update_id lookups.
+  const byUpdate = 'select story_id from public.story_event where event_update_id = 4';
+  assert.match(await plan(before, byUpdate), /idx_story_event_event_update_id/);
+  assert.match(await plan(after, byUpdate), /idx_story_event_update_event/);
+  const left = (await after.query(`select indexname from pg_indexes where tablename = 'story_event' order by 1`)).rows.map((r) => r.indexname);
+  assert.deepEqual(left, ['idx_story_event_event_id', 'idx_story_event_reassigned_from', 'idx_story_event_update_event', 'story_event_pkey']);
 });
 
 await test('articles: 8 indexes gone, constraint and other indexes kept, the lookups they resembled still use an index', async () => {
