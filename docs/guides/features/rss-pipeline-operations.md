@@ -1,266 +1,106 @@
-# RSS Pipeline - Technical Documentation
+# RSS Pipeline Operations
 
-## Overview
-The RSS pipeline is the core system for fetching, processing, and clustering news articles into stories. This document explains the architecture, components, and operational procedures.
+How the news pipeline runs today, and where to look when it misbehaves. For the big picture (the other pipelines, who enriches what, kill switches) see [docs/ARCHITECTURE.md](../../ARCHITECTURE.md). The old job-queue docs are in [docs/archive/rss-deployment-historical/](../../archive/rss-deployment-historical/).
 
-## System Architecture
+**Updated:** November 28, 2026 (ADO-649)
 
-### Data Flow
+## What one run does
+
+One GitHub Actions job: `.github/workflows/rss-tracker-prod.yml` on `main` (PROD), `.github/workflows/rss-tracker-test.yml` on `test` (TEST). It has three steps.
+
+**1. `node scripts/rss-tracker-supabase.js`** (TTRC-266). It wraps up after 4 minutes; GitHub kills the step at 5.
+- **Fetch.** Up to 30 active feeds, oldest fetch first, plus up to 5 broken feeds that are due their once-a-day retry (`scripts/rss/feed-health.js`). `scripts/rss/fetch_feed.js` stores the new articles.
+- **Embed.** Up to 100 articles that have no embedding yet, newest first (OpenAI).
+- **Entity extraction.** Entities and a topic slug for up to 50 articles (GPT-4o-mini). Skipped for the rest of the day once today's `budgets.spent_usd` reaches $5.
+- **Cluster.** Each new article joins a matching story or starts one (`scripts/rss/hybrid-clustering.js`). How matching works: [docs/architecture/clustering-scoring.md](../../architecture/clustering-scoring.md).
+- **Run stats.** One row in `admin.run_stats`.
+
+Story summaries are not written here. The Claude Stories agent enriches new stories on its own schedule; the old GPT path only runs when the repository variable `ENABLE_LEGACY_STORY_ENRICHMENT` is `true`.
+
+**2. `node scripts/maintenance/assign-fronts.js`.** Sweeps new stories into fronts.
+
+**3. `node scripts/maintenance/refresh-tracker.js`.** Updates the homepage main line and counters through `refresh_tracker_derived`, in small batches that stay under the database's time limit (ADO-638). It stops after 4 minutes and the next run continues.
+
+Steps 2 and 3 run even if step 1 failed, and never fail the job.
+
+## How it is started
+
+- **PROD:** the Netlify scheduled function `rss-prod-trigger` (`netlify/functions/rss-prod-trigger.mjs`) every 2 hours, with GitHub's own cron as a late backup. Details, pausing and trigger troubleshooting: [rss-prod-external-trigger.md](../rss-prod-external-trigger.md).
+- **TEST:** manual only, `gh workflow run "RSS Tracker - TEST" --ref test`. Details: [triggering-rss-tracker-test.md](../triggering-rss-tracker-test.md).
+- If a PROD run is still going, the next one waits; two never run at once.
+- **Retired, do not use:** the `rss-enqueue` edge function and `scripts/seed-fetch-jobs.js` put jobs in `job_queue`, and nothing processes that table any more. The RSS Pipeline Health Check workflow still runs `scripts/preflight-check.js` and `scripts/diagnose-job-queue.js`; they mostly test that retired queue and say nothing about this run.
+
+## When something is wrong
+
+### 1. Read the run log
+
+```bash
+gh run list --workflow rss-tracker-prod.yml --limit 5   # TEST: rss-tracker-test.yml
+gh run view <run-id> --log-failed                        # only the failed step
+gh run view <run-id> --log | grep -E '❌|🚨|⏱|BEHIND|FAILED|ANN block error'   # problem lines from any run
 ```
-RSS Feeds → Fetch & Parse → Articles → Clustering → Stories → Enrichment → UI
-```
 
-### Key Tables
-- `feed_registry` - RSS feed configuration
-- `job_queue` - Async job processing
-- `articles` - Individual news articles (was political_entries)
-- `stories` - Clustered story groups
-- `story_articles` - Article-to-story mapping
+A failed run also posts **"Pipeline Failed: RSS Tracker - PROD"** to Discord with a link to the log. All Discord alerts: [docs/reference/discord-alerts.md](../../reference/discord-alerts.md).
 
-## Core Components
+**Lines that mean trouble:**
 
-### 1. Feed Fetcher (`scripts/rss/fetch_feed.js`)
-- Fetches RSS feeds with conditional GET (304 support)
-- Respects ETags and Last-Modified headers
-- URL canonicalization and deduplication
-- Creates articles via atomic RPC function
+| Log line | What it means |
+|---|---|
+| `❌ Feed N failed: ...` | One feed failed and its `failure_count` went up. The rest of the run goes on. |
+| `⏱ Runtime limit reached (4 min), stopping feed processing` | The run stopped early (`partial_success`). The next run picks up the rest. |
+| `🚨 FATAL: OpenAI auth/payment error (...)` | The OpenAI key or billing is broken and the run fails. Check the `OPENAI_API_KEY` secret and the OpenAI account. |
+| `[candidate-gen] ANN block error: ...` | The similarity search failed (often a timeout). The article still clusters on its other checks, and a `clustering` / `ann_lookup_failed` skip row is written. |
+| `assign-fronts: FAILED (no assignments made): ...` | The front sweep failed. The next run tries again. |
+| `refresh-tracker: batch timed out, retrying with N rows` | One batch hit the database time limit and was halved. Fine once in a while. |
+| `refresh-tracker: BEHIND ...` | Out of time with rows still waiting. Discord gets **"Homepage refresh fell behind"**; the next run continues. If it repeats every run, see ADO-638. |
+| `refresh-tracker: FAILED (previous flags remain): ...` | The refresh stopped on an error. Discord gets **"Homepage refresh failed"**; the homepage keeps its last good main line and counters until a run succeeds. |
+| `🛑 RSS Tracker disabled via RSS_TRACKER_RUN_ENABLED` | The kill switch in the workflow file is off, so step 1 did nothing. |
 
-### 2. Job Queue Worker (`scripts/job-queue-worker-atomic.js`)
-- Claims jobs atomically to prevent race conditions
-- Processes fetch_feed and process_article jobs
-- Implements exponential backoff for failures
-- Automatic timeout handling
+**Normal lines, useful for checking a run:**
+- `📋 Selected N feeds for processing`: how many feeds this run took.
+- `[candidate-gen] ANN block: N stories in Xms`: one per article. With migration 140 (ADO-635) it takes a few ms; hundreds of ms means the ADO-635 slowdown is back.
+- `{"type":"CLUSTERING_SUMMARY", ...}`: the run's totals, stories created and articles attached.
+- `refresh_tracker_derived rows_changed=N took_ms=N calls=N`: the homepage refresh finished (`took_ms` is the database time of all batches added up). `PENDING` at the end means it fell behind.
 
-### 3. Story Clustering (`scripts/clustering/story-matcher.js`)
-- Groups related articles into stories
-- Similarity scoring based on:
-  - URL match: 30%
-  - Title similarity: 40%
-  - Date proximity: 15%
-  - Actor match: 15%
-- Auto-clusters at ≥80% confidence
+### 2. Check what was skipped
 
-### 4. Enrichment Pipeline
-- Generates neutral and spicy summaries
-- Categorizes into 11 political categories
-- Assigns severity levels
-- Extracts primary actors
+Every piece of work the pipeline skips leaves a row in `pipeline_skips` (written by `recordSkip()` in `scripts/lib/skip-reasons.js`). Read them in the admin dashboard → **Skips** tab. The RSS run's rows use the pipelines `rss_fetch`, `embeddings`, `entity_extraction`, `clustering`, `front_assignment` and `tracker_refresh`. Many `rss_fetch` / `freshness_filter` rows are normal: they are old articles dropped at fetch.
 
-## Critical Design Decisions
-
-### The Golden Rule
-**`processed_at IS NULL = job is active`**
-
-This single source of truth prevents stuck jobs. Every job completion (success/failure/timeout) MUST set processed_at.
-
-### Why Server-Side RPC Functions
-PostgREST limitation: Cannot use multiple `.or()` clauses in a single query. Solution: All complex logic in database functions.
-
-### Partial Unique Index
 ```sql
-CREATE UNIQUE INDEX job_queue_unique_active 
-ON job_queue(job_type, payload_hash) 
-WHERE processed_at IS NULL;
-```
-Prevents duplicate active jobs while preserving history.
-
-## Operational Procedures
-
-### Daily Operations
-
-#### Start RSS Pipeline
-```bash
-# 1. Verify system health
-node scripts/preflight-check.js
-
-# 2. Seed fetch jobs (if needed)
-node scripts/seed-fetch-jobs.js
-
-# 3. Start worker
-node scripts/job-queue-worker-atomic.js
+SELECT pipeline, reason, count(*)
+FROM pipeline_skips
+WHERE created_at > now() - interval '24 hours'
+GROUP BY 1, 2
+ORDER BY 3 DESC;
 ```
 
-#### Monitor Performance
+### 3. Check the budget
+
 ```sql
--- Jobs by status
-SELECT status, COUNT(*) 
-FROM job_queue 
-WHERE created_at > NOW() - INTERVAL '24 hours'
-GROUP BY status;
-
--- Articles per feed
-SELECT source_domain, COUNT(*) 
-FROM articles 
-WHERE created_at > NOW() - INTERVAL '24 hours'
-GROUP BY source_domain;
-
--- Story clustering rate
-SELECT 
-  COUNT(DISTINCT story_id) as stories,
-  COUNT(*) as articles,
-  ROUND(COUNT(*)::numeric / COUNT(DISTINCT story_id), 1) as articles_per_story
-FROM story_articles
-WHERE created_at > NOW() - INTERVAL '24 hours';
+SELECT day, spent_usd, openai_calls FROM budgets ORDER BY day DESC LIMIT 7;
 ```
 
-### Troubleshooting
+When today's `spent_usd` reaches $5, entity extraction is skipped (`entity_extraction` / `budget_exceeded` in Skips). This run's embedding and entity calls are not counted in `budgets`, so the table understates RSS spend. Cost rules: [budget-enforcement.md](../budget-enforcement.md).
 
-#### Debug Stuck Jobs
-```bash
-# Diagnose queue state
-node scripts/diagnose-job-queue.js
+### 4. Check feed health
 
-# Reset stuck jobs
-psql -c "SELECT reset_stuck_jobs();"
-```
+- **Daily Discord alert "RSS ingest health: problems found"** (`scripts/monitoring/alert-ingest-health.js`, run once a day by the RSS Pipeline Health Check workflow) lists missing article text, empty excerpts, silent feeds and broken feeds. A healthy day posts nothing.
+- A feed with 5 or more failures in a row is retried once a day; the next successful fetch resets its count. To see them:
+  ```sql
+  SELECT id, source_name, failure_count, last_fetched_at, last_failed_at
+  FROM feed_registry
+  WHERE is_active AND failure_count >= 5;
+  ```
+- Fixing a feed (403s, moved URLs, disabling or adding a feed): [operations-runbook-rss-v2.md](../operations-runbook-rss-v2.md).
 
-#### Feed Issues
-```javascript
-// Add User-Agent for stubborn feeds
-headers: {
-  'User-Agent': 'TrumpyTracker/1.0 RSS Reader'
-}
-```
+### 5. Look at recent runs
 
-#### Performance Tuning
-- Adjust `WORKER_POLL_INTERVAL_MS` (default: 5000ms)
-- Modify `FAILURE_SKIP_THRESHOLD` (default: 5 failures)
-- Set `RSS_MAX_BYTES` limit (default: 1.5MB)
-
-## RSS Feeds Configuration
-
-### Currently Active Feeds
-| Feed | Source | Status | Success Rate |
-|------|--------|--------|--------------|
-| NYT Politics | nytimes.com | ✅ Active | 95% |
-| WaPo Politics | washingtonpost.com | ✅ Active | 92% |
-| Politico | politico.com | ✅ Active | 88% |
-| Reuters | reuters.com | ❌ Needs User-Agent | 0% |
-| AP News | apnews.com | ❌ DNS Issues | 0% |
-
-### Adding New Feeds
 ```sql
-INSERT INTO feed_registry (
-  feed_url, 
-  source_name, 
-  source_tier,
-  check_frequency_minutes,
-  is_active
-) VALUES (
-  'https://example.com/rss',
-  'Example News',
-  2,
-  15,
-  true
-);
+SELECT run_started_at, status, feeds_succeeded, feeds_failed, stories_clustered
+FROM admin.run_stats
+WHERE environment = 'prod'   -- or 'test'
+ORDER BY run_started_at DESC
+LIMIT 12;
 ```
 
-## Cost Management
-
-### Current Costs
-- OpenAI API: ~$30-35/month
-- Supabase: Free tier
-- Total: Under $50/month target
-
-### Cost Controls
-- Enrich stories, not individual articles (10x savings)
-- Skip enrichment for closed stories
-- Daily budget caps in place
-- Use GPT-3.5-turbo for summaries
-
-## Migrations History
-
-Key migrations for RSS system:
-- `001` - RSS tables and schema
-- `003` - Atomic article upsert function  
-- `014` - Fix claim_next_fetch_job NULL handling
-- `015` - Partial unique index for active jobs
-- `016` - Ensure processed_at set on completion
-- `017` - Server-side counting functions
-
-## Testing Procedures
-
-### Preflight Check
-```bash
-node scripts/preflight-check.js
-```
-Validates:
-- Database functions exist
-- Partial unique index working
-- Feed registry populated
-- Environment variables set
-
-### End-to-End Test
-```bash
-# GitHub Actions workflow
-.github/workflows/rss-e2e-test.yml
-```
-
-### Manual Testing
-```bash
-# Test single feed
-NODE_ENV=test node scripts/rss/fetch_feed.js --url "https://rss.nytimes.com/services/xml/rss/nyt/Politics.xml"
-
-# Test clustering
-NODE_ENV=test node scripts/test-clustering.js
-```
-
-## Production Deployment
-
-### From TEST to PROD
-1. Run preflight on TEST
-2. Export migrations: `PRODUCTION_DEPLOYMENT.sql`
-3. Backup PROD database
-4. Apply migrations to PROD
-5. Deploy code (cherry-pick from test branch)
-6. Run preflight on PROD
-7. Monitor for 1 hour
-
-### Rollback Procedure
-```sql
--- Disable RSS pipeline
-UPDATE feed_registry SET is_active = false;
-
--- Clear job queue
-DELETE FROM job_queue WHERE job_type IN ('fetch_feed', 'process_article');
-
--- Restore from backup if needed
-```
-
-## Performance Metrics
-
-### Target SLAs
-- Feed fetch: < 15 seconds per feed
-- Article processing: < 2 seconds per article
-- Clustering decision: < 500ms
-- Enrichment: < 5 seconds per story
-
-### Current Performance
-- Articles per day: 100-200
-- Stories per day: 20-40
-- Deduplication rate: 40%
-- Clustering accuracy: 85%
-
-## Future Improvements
-
-### Planned Enhancements
-1. Smart feed scheduling based on publication patterns
-2. Machine learning for clustering thresholds
-3. Automatic feed discovery
-4. Real-time WebSocket updates
-
-### Technical Debt
-1. Add comprehensive logging
-2. Implement circuit breakers
-3. Create admin UI for feed management
-4. Add automated testing suite
-
-## Support Information
-
-For issues:
-1. Check `/docs/BREAK_GLASS_RSS_FIX.md`
-2. Review recent handoffs in `/docs/handoffs/`
-3. Run diagnostic scripts in `/scripts/`
-
-Last Updated: October 2025
-System Status: Production Ready (pending TTRC-169 fix)
+On PROD expect at least 12 runs a day (Netlify's 12, plus any late GitHub cron runs). Far fewer means the trigger is not firing: see the Troubleshooting table in [rss-prod-external-trigger.md](../rss-prod-external-trigger.md).

@@ -99,16 +99,6 @@ csmonitor.com,pbs.org,propublica.org,reuters.com,apnews.com,politico.com
 
 ---
 
-### Job Queue Worker
-
-| Variable | Default | Description | Example |
-|----------|---------|-------------|---------|
-| `MAX_EMPTY_POLLS` | `120` | Worker exits after this many empty polls | `MAX_EMPTY_POLLS=240` |
-| `STALE_JOB_MINUTES` | `10` | Reclaim jobs stuck in 'claimed' state | `STALE_JOB_MINUTES=15` |
-| `LOG_LEVEL` | `info` | Logging verbosity (debug/info/warn/error) | `LOG_LEVEL=debug` |
-
----
-
 ### Executive Orders Tracking
 
 | Variable | Default | Description | Example |
@@ -213,7 +203,6 @@ Before running RSS system:
 - [ ] Migration 004 applied (fixes)
 - [ ] `articles` table exists
 - [ ] `feed_registry` has RSS feeds
-- [ ] Job queue worker can connect
 
 ## Quick Test Commands
 
@@ -288,7 +277,6 @@ DRY_RUN=true
 **Optional (have defaults):**
 - **Scraping:** `SCRAPE_MAX_CHARS`, `SCRAPE_MIN_GAP_MS`, `SCRAPE_DOMAINS`
 - **RSS:** `RSS_MAX_BYTES`, `RSS_MAX_ITEMS`, `MAX_ARTICLE_AGE_HOURS`, `FETCH_TIMEOUT_MS`, `FETCH_MAX_RETRIES`, `FETCH_BASE_DELAY_MS`
-- **Worker:** `MAX_EMPTY_POLLS`, `STALE_JOB_MINUTES`, `LOG_LEVEL`
 - **EO:** `EO_LOOKBACK_DAYS`
 - **Dedup:** `DUPLICATE_*` variables
 - **Debug:** `NODE_ENV`, `DEBUG_COUNTS`, `DRY_RUN`, `LOG_PHASE0_DIAGNOSTICS`, `LOG_NEAR_MISS`
