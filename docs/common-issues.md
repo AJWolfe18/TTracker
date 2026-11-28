@@ -651,6 +651,8 @@ When something breaks:
 
 ## RSS Pipeline Quick Checks (moved from CLAUDE.md)
 
+Full guide (log lines, skips, budget, feed health): `docs/guides/features/rss-pipeline-operations.md`.
+
 ### Feed Not Processing
 1. Check `SELECT * FROM feed_registry WHERE is_active = true`
 2. Verify `failure_count < 5`

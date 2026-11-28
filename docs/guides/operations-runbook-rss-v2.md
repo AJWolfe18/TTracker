@@ -5,25 +5,14 @@
 **Active Feeds:** 15 (as of 2025-11-16) - Reuters & AP temporarily inactive
 **Monthly Cost:** ~$3.40/month (projected)
 
+> **Scope (November 28, 2026, ADO-649):** this runbook is for managing feeds (adding, fixing, disabling, compliance). How the pipeline itself runs, how it is triggered and how to debug a run is in `docs/guides/features/rss-pipeline-operations.md`. The feed inventory, counts and costs below date from November 2025; query `feed_registry` for the live list.
+
 ---
 
 ## System Overview
 
 ### Architecture
-```
-GitHub Actions (every 2 hours)
-    ↓ Triggers
-Supabase Edge Function (rss-enqueue)
-    ↓ Creates jobs in job_queue
-Job Queue Worker (Node.js)
-    ├── fetch_feed → Fetches RSS, creates articles
-    ├── story.cluster → Groups related articles
-    └── story.enrich → Generates AI summaries
-        ↓ Writes to
-Stories + Articles Tables
-    ↓ Serves via
-Edge Functions → Frontend
-```
+The inline RSS tracker (`scripts/rss-tracker-supabase.js`, TTRC-266) runs as a GitHub Actions job every 2 hours on PROD: it fetches the feeds, embeds and extracts entities, and clusters articles into stories. Story summaries come from the Claude Stories agent. The old `rss-enqueue` → `job_queue` → worker chain is retired. Details: `docs/guides/features/rss-pipeline-operations.md` and `docs/ARCHITECTURE.md`.
 
 ### Current Feed Inventory (15 Active Feeds)
 
@@ -288,13 +277,13 @@ SELECT
 
 **System Outage:**
 - ✅ **Threshold:** 0 articles created in last 4 hours
-- 🔴 **Action:** Check GitHub Actions, worker status, Edge Function logs
+- 🔴 **Action:** Check the RSS Tracker - PROD runs and the Netlify trigger (`docs/guides/features/rss-pipeline-operations.md`)
 - 📊 **Check:** `SELECT COUNT(*) FROM articles WHERE created_at > NOW() - INTERVAL '4 hours'`
 
 **Cost Spike:**
 - ✅ **Threshold:** Daily spend > $0.50 (projected monthly > $15)
 - 🔴 **Action:** Check OpenAI usage, disable story enrichment if needed
-- 📊 **Check:** Supabase → Functions → rss-enqueue logs
+- 📊 **Check:** the OpenAI usage page first. The `budgets` table (Budget Alerts below) does not count the RSS run's embedding and entity calls, so it understates RSS spend
 
 ### Warning Alerts (Monitor Closely)
 
@@ -319,7 +308,7 @@ SELECT
 
 **Stale Feeds:**
 - ⚠️ **Threshold:** Feed not fetched in >12 hours
-- 🟡 **Action:** Check GitHub Actions cron, Edge Function errors
+- 🟡 **Action:** Check that RSS Tracker - PROD is running every 2 hours (`docs/guides/rss-prod-external-trigger.md`) and the run log for that feed
 - 📊 **Check:** Feed health query (see Morning Health Check #1)
 
 ---
@@ -354,7 +343,7 @@ WHERE id = <FEED_ID>;
 - ✅ Verify feed URL still works (test manually in browser)
 - ✅ Confirm RSS feed not discontinued
 - ✅ Check filter_config is appropriate
-- ✅ Test fetch manually via Edge Function
+- ✅ Enable the feed on TEST first, run RSS Tracker - TEST and check its log (`docs/guides/triggering-rss-tracker-test.md`)
 
 ### Reset Failure Count
 ```sql
@@ -476,11 +465,11 @@ VALUES (
 **Cause:** SimHash collision, duplicate story_hash, or clustering logic error
 
 **Solution:**
-1. Check job_queue for `story.cluster` failures
-2. Review error messages for specific article IDs
+1. Search the run log with the one search in `docs/guides/features/rss-pipeline-operations.md` (section 1) and read around the clustering hits
+2. Review error messages for specific article IDs, and the `clustering` rows in the admin Failures tab
 3. Test clustering manually:
    ```sql
-   SELECT * FROM stories WHERE story_hash = '<HASH>';
+   SELECT id, primary_headline, status, last_updated_at FROM stories WHERE story_hash = '<HASH>';
    ```
 4. If duplicate story_hash, clustering retry should handle via upsert
 5. Check SimHash generation logic in `scripts/lib/extraction-utils.js`
@@ -579,37 +568,9 @@ If monthly cost approaches $45 budget:
 
 ## GitHub Actions Maintenance
 
-### Current Schedule
-- **Workflow:** `.github/workflows/job-scheduler.yml`
-- **Frequency:** Every 2 hours (`0 */2 * * *`)
-- **Trigger:** Calls `rss-enqueue` Edge Function
-
-### Check Workflow Status
-1. Go to GitHub → Actions → "Test Environment - Daily Tracker"
-2. Verify recent runs show ✅ Success
-3. Check run duration (<2 minutes expected)
-
-### Manual Trigger
-```bash
-# Via GitHub CLI
-gh workflow run "Test Environment - Daily Tracker" --ref test
-
-# Via GitHub UI
-Actions → Test Environment - Daily Tracker → Run workflow → Branch: test → Run workflow
-```
-
-### Troubleshooting Failed Runs
-1. Click failed run → View logs
-2. Common issues:
-   - Edge Function timeout (increase timeout in workflow)
-   - Invalid `EDGE_CRON_TOKEN` (rotate secret)
-   - Supabase Edge Function down (check Supabase status)
-
----
-
-## Worker Monitoring
-
-The long-running job-queue worker is gone. It was replaced by the inline RSS tracker (`scripts/rss-tracker-supabase.js`, TTRC-266), which runs as a GitHub Actions job, and the worker script was deleted in ADO-643. Nothing processes `job_queue` any more. To run or debug the pipeline, use the GitHub Actions run logs; see `docs/guides/triggering-rss-tracker-test.md`.
+- Workflows: `.github/workflows/rss-tracker-prod.yml` (PROD) and `.github/workflows/rss-tracker-test.yml` (TEST, manual only)
+- PROD schedule and trigger: `docs/guides/rss-prod-external-trigger.md`
+- Reading a failed run: `docs/guides/features/rss-pipeline-operations.md`
 
 ---
 
@@ -620,17 +581,8 @@ The long-running job-queue worker is gone. It was replaced by the inline RSS tra
 - **Closed:** 72+ hours (archived from main view)
 - **Archived:** 90+ days (future: move to cold storage)
 
-### Job Queue Cleanup
-- Auto-delete completed jobs after 7 days (database trigger)
-- Failed jobs retained for debugging
-
 ### Manual Cleanup (if needed)
 ```sql
--- Delete old completed jobs
-DELETE FROM job_queue
-WHERE status = 'completed'
-  AND completed_at < NOW() - INTERVAL '7 days';
-
 -- Archive old closed stories (future feature)
 UPDATE stories
 SET status = 'archived'
@@ -682,18 +634,13 @@ FROM (
 ```
 
 ### Recent Feed Errors
+Feed errors are not stored in a table: they are in the run log (use the one search in `docs/guides/features/rss-pipeline-operations.md`, section 1). `feed_registry.failure_count` and `last_failed_at` show which feeds keep failing:
 ```sql
-SELECT
-  job_type,
-  job_data->>'feed_id' AS feed_id,
-  error_message,
-  failed_at,
-  COUNT(*) AS error_count
-FROM job_queue
-WHERE status = 'failed'
-  AND failed_at > NOW() - INTERVAL '24 hours'
-GROUP BY job_type, job_data->>'feed_id', error_message, failed_at
-ORDER BY failed_at DESC;
+SELECT id, source_name, failure_count, last_failed_at, last_fetched_at
+FROM feed_registry
+WHERE is_active AND failure_count > 0
+ORDER BY failure_count DESC
+LIMIT 50;
 ```
 
 ---
