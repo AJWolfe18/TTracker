@@ -37,7 +37,7 @@ Steps 2 and 3 run even if step 1 failed, and never fail the job.
 ```bash
 gh run list --workflow rss-tracker-prod.yml --limit 5   # TEST: rss-tracker-test.yml
 gh run view <run-id> --log-failed                        # only the failed step
-gh run view <run-id> --log | grep -E '❌|🚨|💥|⏱|⚠️|🛑|WARNING|Runtime limit|budget exceeded|timed out|BEHIND|FAILED|ANN block error'   # problem lines from any run
+gh run view <run-id> --log | grep -iE '❌|🚨|💥|⏱|⚠️|🛑|warning|error|failed|runtime limit|budget exceeded|timed out|behind'   # problem lines from any run
 ```
 
 A failed run also posts **"Pipeline Failed: RSS Tracker - PROD"** to Discord with a link to the log. All Discord alerts: [docs/reference/discord-alerts.md](../../reference/discord-alerts.md).
