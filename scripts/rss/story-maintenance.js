@@ -11,8 +11,8 @@
  *    Clustering only lets a new article join a stale story on strong evidence
  *    (scoring.js canReopenStaleStory).
  *
- * Both work in short calls (scripts/lib/batched-rpc.js) and never wait for a row another
- * transaction holds. Never throws: a failure, or a run that ends behind, writes a
+ * Both work in short calls (scripts/lib/batched-rpc.js) and never wait long for a row another
+ * transaction holds: they skip it and say so (a pipeline_skips row), and a later run does it. Never throws: a failure, or a run that ends behind, writes a
  * pipeline_skips row (admin Skips tab) and the RSS run carries on.
  */
 
@@ -37,6 +37,10 @@ async function runStep(supabase, step, job, { budgetMs, now, log }) {
     const result = await drainBatches(supabase, job, { budgetMs, now });
     log(`[story-maintenance] ${step}: ${JSON.stringify(result)}`);
     if (result.pending) await skip(REASONS.MAINTENANCE_BEHIND, { step, ...result });
+    // Work a job had to leave because another transaction held it: rows_skipped,
+    // stories_skipped, or busy (another call holds the whole pass).
+    const heldBack = Object.entries(result).some(([column, value]) => (column.endsWith('_skipped') && value > 0) || (column === 'busy' && value));
+    if (heldBack) await skip(REASONS.MAINTENANCE_ROWS_BUSY, { step, ...result });
     return { step, ...result };
   } catch (err) {
     log(`[story-maintenance] ${step} failed: ${err.message}`);

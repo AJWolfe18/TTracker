@@ -426,6 +426,33 @@ await test('every article of a retired story is stamped, even one that never had
   const again = await retire(db, null, null, true);
   assert.deepEqual([again.stories_cleared, again.embeddings_cleared, again.articles_stamped], [0, 0, 0]);
 });
+await test('a story with a locked article is undone as a whole and skipped; the rest of the pass goes on', async () => {
+  const { db } = await retireDb();
+  // Stands in for another transaction holding article a2 (PGlite has one connection):
+  // the same error lock_timeout raises.
+  await db.exec(String.raw`create function public.busy_row() returns trigger language plpgsql as $$
+    begin if new.id = 'a2' then raise exception 'lock timeout' using errcode = '55P03'; end if; return new; end $$;
+    create trigger busy before update on public.articles for each row execute function public.busy_row();`);
+  const r = await retire(db, null, null);
+  assert.deepEqual([r.stories_skipped, r.stories_cleared, r.more_pending], [1, RETIRED_STORIES - 1, false]);
+  const left = await withEmbedding(db);
+  for (const id of ['a1', 'a2', 'a3']) assert.ok(left.has(id), `${id} kept: story 1 was skipped whole`);
+  assert.equal(Number((await one(db, "select count(*) n from public.articles where id in ('a1','a2','a3') and embedding_retired_at is not null")).n), 0);
+  assert.deepEqual(await splitStories(db), []);
+});
+
+await test('busy: when the pass row cannot be taken, a call does nothing and says so', async () => {
+  const { db } = await retireDb();
+  await db.exec("delete from public.maintenance_cursors");  // same answer as a row another call holds (SKIP LOCKED)
+  const r = await retire(db, null, null);
+  assert.deepEqual([r.busy, r.stories_cleared, r.more_pending], [true, 0, false]);
+  assert.equal((await withEmbedding(db)).size, 72);
+});
+
+await test('the migration seeds the pass row, so a first pass starts right away', async () => {
+  const { db } = await retireDb();
+  assert.deepEqual(await cursor(db), { after_id: 0, done: false });
+});
 await test('time cap: stops after the first slow story, which is fully retired', async () => {
   const { db } = await retireDb();
   await db.exec(String.raw`create function public.slow_row() returns trigger language plpgsql as $$

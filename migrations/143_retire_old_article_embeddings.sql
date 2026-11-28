@@ -43,10 +43,12 @@
 --     never reach the last ones once the pass outgrows a run's time). When a pass
 --     ends, the next one starts 7 days later; until then a call returns at once
 --     (more_pending = false). p_force = true starts a new pass now.
---   - No lock waits: before writing a story it locks that story's changeable
---     articles with SKIP LOCKED. If any is held by another transaction (a merge,
---     an admin edit) the whole story is skipped (stories_skipped) and done in the
---     next pass, so a lock can never push a call past p_max_ms.
+--   - No long lock waits: the function runs with lock_timeout 500 ms, and each
+--     story's write is its own sub-block. A story with a row another transaction
+--     holds (a merge, an admin edit, an article attaching right now) is undone as
+--     a whole and skipped (stories_skipped), done in the next pass. The cursor
+--     row is seeded here and taken with SKIP LOCKED: a second caller gets
+--     busy = true at once. So a lock can never push a call toward the ~8 s limit.
 --   - Per call: at most p_max_stories stories looked at, stopping after p_max_ms
 --     (NULL = no limit, SQL Editor only). more_pending = the pass is not done.
 --     embeddings_cleared counts vectors set to NULL, articles_stamped counts
@@ -96,11 +98,15 @@ COMMENT ON TABLE public.maintenance_cursors IS
 ALTER TABLE public.maintenance_cursors ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.maintenance_cursors FROM PUBLIC, anon, authenticated;
 
+-- Seeded here, so the function never has to insert it (an insert can wait on a concurrent one).
+INSERT INTO public.maintenance_cursors (job) VALUES ('retire_old_article_embeddings') ON CONFLICT (job) DO NOTHING;
+
 -- Earlier review drafts of this migration had other signatures; none was applied anywhere.
 DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(integer, integer);
 DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(bigint, integer, integer);
+DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(integer, integer, boolean);
 
-CREATE OR REPLACE FUNCTION public.retire_old_article_embeddings(
+CREATE FUNCTION public.retire_old_article_embeddings(
   p_max_stories INTEGER DEFAULT 5000,
   p_max_ms      INTEGER DEFAULT 3000,
   p_force       BOOLEAN DEFAULT false
@@ -109,13 +115,17 @@ RETURNS TABLE (
   stories_cleared    INTEGER,  -- stories with at least one article changed
   embeddings_cleared INTEGER,  -- vectors set to NULL
   articles_stamped   INTEGER,  -- rows that got embedding_retired_at
-  stories_skipped    INTEGER,  -- stories busy in another transaction; done next pass
+  stories_skipped    INTEGER,  -- a needed row was busy in another transaction; done next pass
+  busy               BOOLEAN,  -- another call holds the pass right now; this one did nothing
   took_ms            INTEGER,
   more_pending       BOOLEAN   -- the pass is not finished: call again
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
+-- Any lock this function needs and cannot get within 500 ms (a merge or an admin edit
+-- holding an article) skips that story instead of waiting toward the API's ~8 s limit.
+SET lock_timeout = '500ms'
 AS $$
 DECLARE
   c_job      CONSTANT TEXT := 'retire_old_article_embeddings';
@@ -124,8 +134,6 @@ DECLARE
   v_done_at  TIMESTAMPTZ;
   v_story_id BIGINT;
   v_seen     INTEGER := 0;
-  v_need     INTEGER;
-  v_got      INTEGER;
   v_cleared  INTEGER;
   v_stamped  INTEGER;
 BEGIN
@@ -136,14 +144,15 @@ BEGIN
   END IF;
 
   stories_cleared := 0; embeddings_cleared := 0; articles_stamped := 0; stories_skipped := 0;
+  busy := false;
   more_pending := false;
 
-  -- The cursor row, locked without waiting: if another call holds it (an RSS run and a
-  -- hand-run at the same time), this one returns at once and leaves the work to that one.
-  INSERT INTO public.maintenance_cursors (job) VALUES (c_job) ON CONFLICT (job) DO NOTHING;
+  -- The pass's place, locked without waiting. If another call holds it (an RSS run and
+  -- a hand-run at the same time), this one leaves the work to that one.
   SELECT after_id, pass_completed_at INTO v_after, v_done_at
     FROM public.maintenance_cursors WHERE job = c_job FOR UPDATE SKIP LOCKED;
   IF NOT FOUND THEN
+    busy := true;
     took_ms := (EXTRACT(EPOCH FROM (clock_timestamp() - t0)) * 1000)::integer;
     RETURN NEXT;
     RETURN;
@@ -165,23 +174,7 @@ BEGIN
     v_seen  := v_seen + 1;
     v_after := v_story_id;
 
-    -- Lock the articles a retirement could change, without waiting. If one is
-    -- busy, the whole story waits for the next pass.
-    SELECT COUNT(*) INTO v_need
-      FROM public.article_story x JOIN public.articles a ON a.id = x.article_id
-     WHERE x.story_id = v_story_id AND (a.embedding_v1 IS NOT NULL OR a.embedding_retired_at IS NULL);
-    IF v_need > 0 THEN
-      SELECT COUNT(*) INTO v_got FROM (
-        SELECT 1 FROM public.article_story x JOIN public.articles a ON a.id = x.article_id
-         WHERE x.story_id = v_story_id AND (a.embedding_v1 IS NOT NULL OR a.embedding_retired_at IS NULL)
-           FOR UPDATE OF a SKIP LOCKED) locked;
-    END IF;
-
-    IF v_need = 0 THEN
-      NULL;  -- nothing left to retire in this story
-    ELSIF v_got < v_need THEN
-      stories_skipped := stories_skipped + 1;
-    ELSE
+    BEGIN
       -- The rule and the write in one statement: the whole story, or none of it.
       WITH members AS (
         SELECT a.id,
@@ -218,7 +211,10 @@ BEGIN
       END IF;
       embeddings_cleared := embeddings_cleared + v_cleared;
       articles_stamped   := articles_stamped + v_stamped;
-    END IF;
+    EXCEPTION WHEN lock_not_available THEN
+      -- Busy article: this story's write is undone as a whole and waits for the next pass.
+      stories_skipped := stories_skipped + 1;
+    END;
 
     IF clock_timestamp() - t0 >= p_max_ms * INTERVAL '1 millisecond' THEN
       more_pending := true;
@@ -240,7 +236,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.retire_old_article_embeddings(integer, integer, boolean) IS
-  'ADO-646: weekly pass over all stories (cursor in maintenance_cursors). Retires EVERY article of each story first seen 7+ days ago whose newest article (published_at, else created_at) is 30+ days old: embedding_v1 = NULL, embedding_retired_at set (kept if set). Whole stories only, decided from the articles in the same statement; a story with a busy article is skipped (SKIP LOCKED) until the next pass. At most p_max_stories per call, stopping after p_max_ms; NULL = no limit. A new pass starts 7 days after the last one ended, or now with p_force. Caller: scripts/rss/story-maintenance.js (every RSS run). service_role only.';
+  'ADO-646: weekly pass over all stories (place kept in maintenance_cursors). Retires EVERY article of each story first seen 7+ days ago whose newest article (published_at, else created_at) is 30+ days old: embedding_v1 = NULL, embedding_retired_at set (kept if set). Whole stories only, decided from the articles in the same statement. A story whose rows stay locked for 500 ms is skipped as a whole (stories_skipped) until the next pass; busy = another call holds the pass. At most p_max_stories per call, stopping after p_max_ms; NULL = no limit. A new pass starts 7 days after the last one ended, or now with p_force. Caller: scripts/rss/story-maintenance.js (every RSS run). service_role only.';
 
 REVOKE ALL ON FUNCTION public.retire_old_article_embeddings(integer, integer, boolean) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.retire_old_article_embeddings(integer, integer, boolean) TO service_role;

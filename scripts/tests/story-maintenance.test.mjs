@@ -98,7 +98,7 @@ await test('every run: the retirement first (it returns at once when no pass is 
   assert.deepEqual(sb.skips.map((s) => [s.reason, s.entity_id]), [[REASONS.MAINTENANCE_BEHIND, 'aging']]);
 });
 
-await test('a retirement pass sums its batches and records nothing when it finishes', async () => {
+await test('a retirement pass sums its batches; the story it had to leave is recorded', async () => {
   const sb = fakeSupabase({
     retire_old_article_embeddings: [
       { data: [{ stories_cleared: 200, embeddings_cleared: 310, articles_stamped: 312, stories_skipped: 1, took_ms: 900, more_pending: true }], error: null },
@@ -111,9 +111,23 @@ await test('a retirement pass sums its batches and records nothing when it finis
   assert.deepEqual(sb.calls[1].args, sb.calls[0].args, 'the function keeps its own place: same arguments every call');
   assert.deepEqual([r.retire.stories_cleared, r.retire.embeddings_cleared, r.retire.articles_stamped, r.retire.stories_skipped], [235, 350, 352, 1]);
   assert.equal(r.retire.pending, false);
-  assert.equal(sb.skips.length, 0);
+  assert.deepEqual(sb.skips.map((s) => [s.reason, s.entity_id, s.metadata.stories_skipped]), [[REASONS.MAINTENANCE_ROWS_BUSY, 'retire_embeddings', 1]],
+    'the story left for the next pass because a row was busy is recorded');
 });
 
+await test('busy (another call holds the pass) and skipped aging rows are recorded as maintenance_rows_busy', async () => {
+  const sb = fakeSupabase({
+    retire_old_article_embeddings: [{ data: [{ stories_cleared: 0, stories_skipped: 0, busy: true, took_ms: 1, more_pending: false }], error: null }],
+    age_story_lifecycle_states: [{ data: [{ rows_changed: 4, rows_skipped: 2, took_ms: 5, more_pending: false }], error: null }],
+  });
+  const r = await runStoryMaintenance(sb, { endBy: SUNDAY + 60_000, now: () => SUNDAY });
+  assert.equal(r.retire.busy, true, 'the boolean survives the drain');
+  assert.deepEqual(sb.skips.map((s) => [s.reason, s.entity_id]), [
+    [REASONS.MAINTENANCE_ROWS_BUSY, 'retire_embeddings'],
+    [REASONS.MAINTENANCE_ROWS_BUSY, 'aging'],
+  ]);
+  assert.equal(sb.skips[1].metadata.rows_skipped, 2);
+});
 await test('a long retirement pass stops at half the time, so aging still runs', async () => {
   let t = SUNDAY;
   const sb = fakeSupabase({

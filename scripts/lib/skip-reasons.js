@@ -66,6 +66,7 @@ export const REASONS = Object.freeze({
   ANN_LOOKUP_FAILED:     'ann_lookup_failed',     // find_similar_stories() RPC errored (e.g. statement timeout); the article clustered on the other candidate blocks only (ADO-635)
   MAINTENANCE_FAILED:    'maintenance_failed',    // story aging / embedding retirement RPC errored; earlier batches of the run stay done, the next run retries (ADO-646)
   EMBEDDING_RETIRED:     'embedding_retired',     // the article was retired (migration 143) while the RSS run made its embedding; the embedding was not saved (ADO-646)
+  MAINTENANCE_ROWS_BUSY: 'maintenance_rows_busy', // story aging / embedding retirement skipped rows another transaction held (metadata: rows_skipped / stories_skipped / busy); a later run does them (ADO-646)
   MAINTENANCE_BEHIND:    'maintenance_behind',    // story aging / embedding retirement ran out of run time with work pending; the next run continues (ADO-646)
 });
 

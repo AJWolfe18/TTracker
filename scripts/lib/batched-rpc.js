@@ -17,7 +17,8 @@ export const HEADROOM_MS = 2000;
 /**
  * Call fn until it reports more_pending = false or the budget is spent. Before each call the
  * time left is checked, and the call's p_max_ms is cut to fit inside it (so the budget is a
- * hard limit, give or take HEADROOM_MS). Sums every numeric column it returns.
+ * hard limit, give or take HEADROOM_MS). Sums every numeric column it returns and ORs every
+ * other boolean one (e.g. busy).
  * @returns {Promise<{calls:number, pending:boolean, [column:string]:number|boolean}>}
  *   pending = work was (or may be) still waiting when the budget ran out
  * @throws the RPC error, with `code` and `applied` = the totals earlier calls already committed
@@ -37,6 +38,7 @@ export async function drainBatches(supabase, { fn, args }, { budgetMs, now = Dat
     const row = (Array.isArray(data) ? data[0] : data) ?? {};
     for (const [column, value] of Object.entries(row)) {
       if (typeof value === 'number') totals[column] = (totals[column] ?? 0) + value;
+      else if (typeof value === 'boolean' && column !== 'more_pending') totals[column] = Boolean(totals[column] || value);
     }
     if (!row.more_pending) return { ...totals, pending: false };
   }
