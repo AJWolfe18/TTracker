@@ -37,7 +37,7 @@ export const PIPELINES = Object.freeze({
   LABEL_BACKFILL:     'label_backfill',     // record_action_labels() RPC (migration 125) — backfill label not written, or written but uncertain (ADO-594)
   DAILY_HEALTH_CHECK: 'daily_health_check', // scripts/lib/daily-check-claim.js — a daily check (ingest health, Stories digest) another run already did today (ADO-645)
   CLUSTERING:         'clustering',         // scripts/rss/candidate-generation.js — an article's ANN candidate lookup failed (ADO-635)
-  STORY_MAINTENANCE:  'story_maintenance',  // scripts/rss/story-maintenance.js — story aging or the Sunday embedding retirement failed or fell behind (ADO-646)
+  STORY_MAINTENANCE:  'story_maintenance',  // scripts/rss/story-maintenance.js — story aging or the weekly embedding retirement failed or fell behind (ADO-646)
 });
 
 export const REASONS = Object.freeze({
@@ -65,6 +65,7 @@ export const REASONS = Object.freeze({
   BACKUP_RUN_SKIPPED:    'backup_run_skipped',    // SCOTUS backup guard: a scheduled run skipped because a finished Netlify-started run fetched in the last 20 hours (ADO-644)
   ANN_LOOKUP_FAILED:     'ann_lookup_failed',     // find_similar_stories() RPC errored (e.g. statement timeout); the article clustered on the other candidate blocks only (ADO-635)
   MAINTENANCE_FAILED:    'maintenance_failed',    // story aging / embedding retirement RPC errored; earlier batches of the run stay done, the next run retries (ADO-646)
+  EMBEDDING_RETIRED:     'embedding_retired',     // the article was retired (migration 143) while the RSS run made its embedding; the embedding was not saved (ADO-646)
   MAINTENANCE_BEHIND:    'maintenance_behind',    // story aging / embedding retirement ran out of run time with work pending; the next run continues (ADO-646)
 });
 

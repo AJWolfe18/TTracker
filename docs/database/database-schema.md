@@ -80,7 +80,7 @@ TrumpyTracker uses Supabase (PostgreSQL) with the RSS v2 story clustering archit
 | feed_id | TEST: BIGINT / PROD: TEXT | feed_registry.id of the feed the article came from (no FK on PROD). PROD stored NULL until migration 130 (ADO-600); the type differs between environments, so filter with `feed_id=eq.<id>`, never rely on numeric comparison |
 | opinion_flag | BOOLEAN | Opinion piece; clustering applies an opinion penalty (scripts/rss/scoring.js). Written on TEST only: PROD's ingest RPC deliberately does not write it yet (ADO-600, changes clustering) |
 | embedding_v1 | VECTOR(1536) | Article embedding, used to cluster the article and to recompute its story's centroid. No search index (ix_articles_emb_v1_hnsw dropped, migration 141). NULL either not embedded yet or retired |
-| embedding_retired_at | TIMESTAMPTZ | ADO-646 (migration 143): when `retire_old_article_embeddings()` cleared `embedding_v1` because the whole story went 30+ days without a new article (never for a story first seen in the last 7 days). Runs on Sunday RSS runs. The RSS run does not re-embed these |
+| embedding_retired_at | TIMESTAMPTZ | ADO-646 (migration 143): when `retire_old_article_embeddings()` cleared `embedding_v1` because the whole story went 30+ days without a new article (never for a story first seen in the last 7 days). Every article of such a story is stamped, even one that never had an embedding. A weekly pass over all stories, continued from RSS run to RSS run (its place is kept in `maintenance_cursors`). The RSS run never embeds or saves an embedding over a stamped article |
 
 **Deduplication:**
 - Composite unique on `(url_hash, published_date)`

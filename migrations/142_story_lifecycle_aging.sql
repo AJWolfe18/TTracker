@@ -31,7 +31,9 @@
 --     (The row triggers write updated_at, not indexed, and needs_review, which
 --     they would flip for 0 stories on PROD and TEST today.) HOT also needs free
 --     room on the row's page; without it a row costs the full index write, and
---     p_max_ms keeps the call short anyway. Tested in
+--     p_max_ms keeps the call short anyway. A row another transaction holds (a
+--     merge, an admin edit) is skipped with SKIP LOCKED and counted in
+--     rows_skipped, never waited for: the next run picks it up. Tested in
 --     scripts/tests/story-maintenance-pglite.test.mjs.
 --   - DROP update_story_lifecycle_states(): no callers (no pg_cron, no code),
 --     and one call from the SQL Editor would rewrite every story.
@@ -96,11 +98,14 @@ $$;
 COMMENT ON FUNCTION public.story_lifecycle_for(timestamptz, timestamptz, timestamptz) IS
   'ADO-646: the story aging rule (migration 022 thresholds), counted from the latest article, else first seen: emerging < 6 h, growing < 48 h, stable < 120 h, else stale. Used by age_story_lifecycle_states.';
 
-CREATE OR REPLACE FUNCTION public.age_story_lifecycle_states(
+-- The return columns changed while this migration was in review; CREATE OR REPLACE cannot change them.
+DROP FUNCTION IF EXISTS public.age_story_lifecycle_states(integer, integer);
+
+CREATE FUNCTION public.age_story_lifecycle_states(
   p_max_rows INTEGER DEFAULT 2000,
   p_max_ms   INTEGER DEFAULT 3000
 )
-RETURNS TABLE (rows_changed INTEGER, took_ms INTEGER, more_pending BOOLEAN)
+RETURNS TABLE (rows_changed INTEGER, rows_skipped INTEGER, took_ms INTEGER, more_pending BOOLEAN)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
@@ -118,6 +123,7 @@ BEGIN
   END IF;
 
   rows_changed := 0;
+  rows_skipped := 0;
   more_pending := false;
 
   FOR v_story IN
@@ -129,18 +135,24 @@ BEGIN
      ORDER BY s.id DESC
      LIMIT p_max_rows
   LOOP
-    -- One row per statement, so the time check below can stop between rows.
-    -- The state is worked out again from the row as it is now: an article that
-    -- attached since the loop started is taken into account.
-    UPDATE public.stories s
-       SET lifecycle_state = public.story_lifecycle_for(s.latest_article_published_at, s.first_seen_at, now())
-     WHERE s.id = v_story.id
-       AND s.merged_into_story_id IS NULL
-       AND s.lifecycle_state IN ('emerging', 'growing', 'stable', 'stale')
-       AND s.lifecycle_state <> public.story_lifecycle_for(s.latest_article_published_at, s.first_seen_at, now());
-    GET DIAGNOSTICS v_n = ROW_COUNT;
-    rows_changed := rows_changed + v_n;
     v_seen := v_seen + 1;
+    -- One row at a time, so the time check below can stop between rows. Lock it
+    -- without waiting: a busy row is left for the next run.
+    PERFORM 1 FROM public.stories s WHERE s.id = v_story.id FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN
+      rows_skipped := rows_skipped + 1;
+    ELSE
+      -- The state is worked out again from the row as it is now: an article that
+      -- attached since the loop started is taken into account.
+      UPDATE public.stories s
+         SET lifecycle_state = public.story_lifecycle_for(s.latest_article_published_at, s.first_seen_at, now())
+       WHERE s.id = v_story.id
+         AND s.merged_into_story_id IS NULL
+         AND s.lifecycle_state IN ('emerging', 'growing', 'stable', 'stale')
+         AND s.lifecycle_state <> public.story_lifecycle_for(s.latest_article_published_at, s.first_seen_at, now());
+      GET DIAGNOSTICS v_n = ROW_COUNT;
+      rows_changed := rows_changed + v_n;
+    END IF;
 
     IF clock_timestamp() - t0 >= p_max_ms * INTERVAL '1 millisecond' THEN
       more_pending := true;
@@ -157,7 +169,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.age_story_lifecycle_states(integer, integer) IS
-  'ADO-646: sets stories.lifecycle_state from story_lifecycle_for(). At most p_max_rows changed stories per call (newest id first), stopping after p_max_ms; NULL = no limit. Skips merged tombstones and the manual closed/archived states. more_pending = call again. Caller: scripts/rss/story-maintenance.js, every RSS run. service_role only.';
+  'ADO-646: sets stories.lifecycle_state from story_lifecycle_for(). At most p_max_rows changed stories per call (newest id first), stopping after p_max_ms; NULL = no limit. Busy rows are skipped (SKIP LOCKED, rows_skipped), never waited for. Skips merged tombstones and the manual closed/archived states. more_pending = call again. Caller: scripts/rss/story-maintenance.js, every RSS run. service_role only.';
 
 REVOKE ALL ON FUNCTION public.story_lifecycle_for(timestamptz, timestamptz, timestamptz) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.age_story_lifecycle_states(integer, integer) FROM PUBLIC, anon, authenticated;

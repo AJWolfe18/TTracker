@@ -205,19 +205,21 @@ export class RSSTracker {
       // Query ALL articles without embeddings (no time filter - clears backlog)
       // TTRC-320: Order by NEWEST first - prioritize current run's articles
       // Old logic (ascending: true) caused 54% of new articles to miss embeddings
-      // ADO-646: an embedding retired on purpose (old story, migration 143) stays NULL.
-      const articlesToEmbed = (skipRetired) => {
-        let query = this.supabase
-          .from('articles')
-          .select('id, title, content, excerpt')
-          .is('embedding_v1', null);
-        if (skipRetired) query = query.is('embedding_retired_at', null);
-        return query.order('created_at', { ascending: false }).limit(100);
-      };
-      let { data: articles, error } = await articlesToEmbed(true);
+      // ADO-646: a retired article (old story, migration 143) is never embedded: the query
+      // skips it, and so does the save, in case it was retired while its embedding was made.
+      // Until migration 143 is applied the column does not exist (42703) and nothing has
+      // been retired, so both run without that filter.
+      const notRetired = (query) => (this.retiredColumn === false ? query : query.is('embedding_retired_at', null));
+      const articlesToEmbed = () => notRetired(this.supabase
+        .from('articles')
+        .select('id, title, content, excerpt')
+        .is('embedding_v1', null))
+        .order('created_at', { ascending: false })
+        .limit(100);
+      let { data: articles, error } = await articlesToEmbed();
       if (error?.code === '42703') {
-        // Migration 143 not applied yet: no embedding has been retired, so the old query is exact.
-        ({ data: articles, error } = await articlesToEmbed(false));
+        this.retiredColumn = false;
+        ({ data: articles, error } = await articlesToEmbed());
       }
 
       if (error) {
@@ -271,13 +273,13 @@ export class RSSTracker {
           }
 
           // Store as pgvector string format (matches existing pattern from worker)
-          const { error: updateError } = await this.supabase
+          const { error: updateError, count: saved } = await notRetired(this.supabase
             .from('articles')
             .update({
               embedding_v1: `[${embedding.join(',')}]`,
               embedding_model_v1: EMBEDDING_MODEL_V1
-            })
-            .eq('id', article.id);
+            }, { count: 'exact' })
+            .eq('id', article.id));
 
           if (updateError) {
             console.error(`❌ Failed to store embedding for ${article.id}:`, updateError.message);
@@ -288,6 +290,18 @@ export class RSSTracker {
               entity_type: 'article',
               entity_id: article.id,
               metadata: { cause: 'db_update_failed', message: updateError.message }
+            });
+            continue;
+          }
+
+          if (saved === 0) {
+            // Retired (or deleted) while its embedding was being made: keep it NULL.
+            await recordSkip(this.supabase, {
+              pipeline: PIPELINES.EMBEDDINGS,
+              reason: REASONS.EMBEDDING_RETIRED,
+              entity_type: 'article',
+              entity_id: article.id,
+              metadata: { cause: 'retired_before_save' }
             });
             continue;
           }
@@ -656,7 +670,7 @@ export class RSSTracker {
   // ===================================================================
 
   /**
-   * Age stories every run and retire old article embeddings on Sundays
+   * Age stories and continue the weekly embedding retirement, every run
    * (scripts/rss/story-maintenance.js), aiming to finish MAINTENANCE_END_MS into the run.
    */
   async maintainStories() {
@@ -744,7 +758,7 @@ export class RSSTracker {
         await this.enrichStories();
       }
 
-      // 6. Story aging + the Sunday embedding retirement (ADO-646). Never throws.
+      // 6. Embedding retirement + story aging (ADO-646). Never throws.
       await this.maintainStories();
 
       // 7. Log final stats

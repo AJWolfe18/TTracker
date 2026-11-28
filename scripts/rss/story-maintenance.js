@@ -1,17 +1,18 @@
 /**
- * Story housekeeping at the end of every RSS run (ADO-646).
+ * Story housekeeping at the end of every RSS run (ADO-646). Two batched database jobs,
+ * both called every run:
  *
- * 1. Aging, every run: age_story_lifecycle_states (migration 142) moves stories
- *    through emerging -> growing -> stable -> stale as their newest article gets older.
+ * 1. Embedding retirement: retire_old_article_embeddings (migration 143) clears the
+ *    article embeddings of whole stories whose newest article is 30+ days old. It works
+ *    through all stories in weekly passes and keeps its own place in the database, so
+ *    a pass simply continues in the next run; between passes a call returns at once.
+ * 2. Aging: age_story_lifecycle_states (migration 142) moves stories through
+ *    emerging -> growing -> stable -> stale as their newest article gets older.
  *    Clustering only lets a new article join a stale story on strong evidence
  *    (scoring.js canReopenStaleStory).
- * 2. Embedding retirement, on Sundays (UTC): retire_old_article_embeddings
- *    (migration 143) clears the article embeddings of whole stories whose newest
- *    article is 30+ days old. Every Sunday run calls it; the first one does the
- *    week's work and the rest find nothing, so a missed run costs nothing.
  *
- * Both work in short calls (scripts/lib/batched-rpc.js); a backlog simply continues in
- * the next run. Never throws: a failure, or a run that ends behind, writes a
+ * Both work in short calls (scripts/lib/batched-rpc.js) and never wait for a row another
+ * transaction holds. Never throws: a failure, or a run that ends behind, writes a
  * pipeline_skips row (admin Skips tab) and the RSS run carries on.
  */
 
@@ -20,20 +21,13 @@ import { drainBatches } from '../lib/batched-rpc.js';
 
 // p_max_ms keeps each call ~3 s whatever a row costs (less when the budget is nearly
 // spent: scripts/lib/batched-rpc.js); the row caps only bound one call.
-const AGING = { fn: 'age_story_lifecycle_states', args: { p_max_rows: 2000, p_max_ms: 3000 } };
-const RETIRE = {
-  fn: 'retire_old_article_embeddings',
-  args: { p_after_story_id: 0, p_max_stories: 5000, p_max_ms: 3000 },
-  cursor: { arg: 'p_after_story_id', column: 'next_story_id' },
-};
+const STEPS = [
+  { key: 'retire', step: 'retire_embeddings', job: { fn: 'retire_old_article_embeddings', args: { p_max_stories: 5000, p_max_ms: 3000 } } },
+  { key: 'aging', step: 'aging', job: { fn: 'age_story_lifecycle_states', args: { p_max_rows: 2000, p_max_ms: 3000 } } },
+];
 
 // The housekeeping never takes more than a minute of the run.
 const MAX_BUDGET_MS = 60 * 1000;
-
-/** Sunday in UTC: the weekly embedding retirement day. */
-export function isRetireDay(date) {
-  return date.getUTCDay() === 0;
-}
 
 async function runStep(supabase, step, job, { budgetMs, now, log }) {
   const skip = (reason, metadata) => recordSkip(supabase, {
@@ -52,20 +46,17 @@ async function runStep(supabase, step, job, { budgetMs, now, log }) {
 }
 
 /**
- * Aging every run; on Sundays also the embedding retirement. The time until endBy (at most
- * a minute) is shared: each step may use an equal part of what is left, so a long aging
- * backlog cannot starve the retirement, and time a step does not need passes to the next.
+ * Run both jobs inside the time until endBy (at most a minute). Each job may use an equal
+ * part of what is left, so neither can starve the other, and time the retirement does not
+ * need (most runs: no pass due) goes to aging.
  * @param {number} opts.endBy  epoch ms the housekeeping must finish by
- * @returns {Promise<{aging: object, retire?: object}>}
+ * @returns {Promise<{retire: object, aging: object}>}
  */
 export async function runStoryMaintenance(supabase, { endBy, now = Date.now, log = () => {} }) {
-  const start = now();
-  const deadline = Math.min(endBy, start + MAX_BUDGET_MS);
-  const steps = [{ key: 'aging', step: 'aging', job: AGING }];
-  if (isRetireDay(new Date(start))) steps.push({ key: 'retire', step: 'retire_embeddings', job: RETIRE });
+  const deadline = Math.min(endBy, now() + MAX_BUDGET_MS);
   const results = {};
-  for (const [i, { key, step, job }] of steps.entries()) {
-    const budgetMs = (deadline - now()) / (steps.length - i);
+  for (const [i, { key, step, job }] of STEPS.entries()) {
+    const budgetMs = (deadline - now()) / (STEPS.length - i);
     results[key] = await runStep(supabase, step, job, { budgetMs, now, log });
   }
   return results;

@@ -1,5 +1,5 @@
 -- ============================================================================
--- 143: retire the embeddings of old stories' articles (ADO-646)
+-- 143: retire the embeddings of old stories' articles, once a week (ADO-646)
 -- WHY: article embeddings are only needed while a story can still change.
 --   Clustering compares a NEW article with story centroids (stories keep theirs),
 --   and the Judge only pairs stories first seen in the last 7 days
@@ -20,46 +20,53 @@
 --     that have at least one embedding, so retired stories keep their centroid.
 --   - get_unclustered_articles wants unattached articles; retired ones are all
 --     attached (article_story).
---   - The RSS run re-embeds every article whose embedding is NULL. It now skips
---     embedding_retired_at IS NOT NULL (scripts/rss-tracker-supabase.js), or it
---     would pay OpenAI to undo this and pull each article's content (egress).
+--   - The RSS run embeds every article whose embedding is NULL. It now skips
+--     embedding_retired_at IS NOT NULL, and its save does too
+--     (scripts/rss-tracker-supabase.js), or it would pay OpenAI to undo this and
+--     pull each article's content (egress).
 -- FIX:
---   - articles.embedding_retired_at: when the embedding was retired. NULL for
+--   - articles.embedding_retired_at: when the article was retired. NULL for
 --     every other article.
---   - retire_old_article_embeddings(p_after_story_id, p_max_stories, p_max_ms):
---     walks stories in id order after p_after_story_id (cursor pagination: on
---     PROD any full candidate scan costs 1-3 s, so each call continues where the
---     last one stopped instead of searching again). For each story ONE statement
---     decides and writes, so the rule lives in one place. A story is retirable
---     when it was first seen 7+ days ago (the Judge window) AND its newest
---     article, by published_at else created_at, is 30+ days old (read from the
---     articles themselves, never from a cached column). Then EVERY article of
---     the story is retired: embedding_v1 = NULL, and embedding_retired_at set
---     (kept if already set), including articles that never had an embedding,
---     so the RSS run never embeds them either. Whole stories only, checked
---     against the articles as they are at that moment. Articles in no story are
---     never touched. Idempotent: a second pass finds nothing to change.
---     Looks at up to p_max_stories stories per call and stops after p_max_ms;
---     next_story_id is the cursor for the next call, more_pending = call again.
+--   - The rule, in ONE statement per story: a story is retirable when it was
+--     first seen 7+ days ago (the Judge window) AND its newest article, by
+--     published_at else created_at, is 30+ days old (read from the articles
+--     themselves, never from a cached column). Then EVERY article of the story
+--     is retired: embedding_v1 = NULL and embedding_retired_at set (kept if
+--     already set), including articles that never had an embedding, so the RSS
+--     run never embeds them either. Whole stories only. Articles in no story are
+--     never touched.
+--   - retire_old_article_embeddings(p_max_stories, p_max_ms, p_force) works
+--     through all stories in id order, one weekly PASS at a time. Its place in
+--     the pass is kept in maintenance_cursors (new, one row), so each call and
+--     each RSS run continues where the last one stopped (a full candidate scan
+--     costs 1-3 s on PROD, and restarting from the first story every run would
+--     never reach the last ones once the pass outgrows a run's time). When a pass
+--     ends, the next one starts 7 days later; until then a call returns at once
+--     (more_pending = false). p_force = true starts a new pass now.
+--   - No lock waits: before writing a story it locks that story's changeable
+--     articles with SKIP LOCKED. If any is held by another transaction (a merge,
+--     an admin edit) the whole story is skipped (stories_skipped) and done in the
+--     next pass, so a lock can never push a call past p_max_ms.
+--   - Per call: at most p_max_stories stories looked at, stopping after p_max_ms
+--     (NULL = no limit, SQL Editor only). more_pending = the pass is not done.
 --     embeddings_cleared counts vectors set to NULL, articles_stamped counts
 --     rows that got embedding_retired_at.
---     0 (or NULL), NULL, NULL = everything in one call (SQL Editor only).
---   Runs on Sundays (UTC) from every RSS run (scripts/rss/story-maintenance.js):
---   the first Sunday run does the week's work, later ones find nothing to clear.
+--   The RSS run calls it every run (scripts/rss/story-maintenance.js).
 --   The freed space is reused by new rows; the file only shrinks after the
 --   one-time VACUUM FULL articles in the ADO-646 runbook.
 -- APPLY: paste the whole file into the Supabase SQL Editor (TEST, then PROD).
---   If asked "Run with/without RLS", choose without (no table is created).
+--   If asked "Run with/without RLS", choose with (maintenance_cursors turns RLS on).
 --   Idempotent. On any error run ROLLBACK; alone before retrying.
 --   Order with the code is safe either way (the RSS code falls back to its old
---   query while the column is missing). But never call the function before the
---   ADO-646 code is live: the old RSS code would re-embed what it retires.
+--   queries while the column is missing). But never call the function before
+--   the ADO-646 code is live: the old RSS code would re-embed what it retires.
 --   lock_timeout: the ADD COLUMN needs a moment's exclusive lock on articles;
 --   if a long query holds it, run ROLLBACK; and retry a minute later.
--- EXPECT: last result, one row: retired_col = 1, retire_fn = 1,
---   anon_can_retire = false, service_can_retire = true.
+-- EXPECT: last result, one row: retired_col = 1, cursors_table = 1, rls_on = true,
+--   retire_fn = 1, anon_can_retire = false, service_can_retire = true.
 -- ROLLBACK: first revert the ADO-646 code, then BEGIN;
---   DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(bigint, integer, integer);
+--   DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(integer, integer, boolean);
+--   DROP TABLE IF EXISTS public.maintenance_cursors;
 --   ALTER TABLE public.articles DROP COLUMN IF EXISTS embedding_retired_at;
 --   COMMIT; NOTIFY pgrst, 'reload schema';
 --   Retired embeddings are gone. To get them back, drop the column (above) and
@@ -75,33 +82,52 @@ ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS embedding_retired_at TIMEST
 COMMENT ON COLUMN public.articles.embedding_retired_at IS
   'ADO-646: when retire_old_article_embeddings() retired the article (its whole story went 30+ days without a new article): embedding_v1 is NULL from then on. NULL = never retired. The RSS run never embeds a retired article.';
 
--- The return columns changed while this migration was in review; CREATE OR REPLACE cannot change them.
+-- Where a batched maintenance job is in its pass. Written only by the job's own function.
+CREATE TABLE IF NOT EXISTS public.maintenance_cursors (
+  job               TEXT        PRIMARY KEY CHECK (job ~ '^[a-z_]{1,60}$'),
+  after_id          BIGINT      NOT NULL DEFAULT 0,  -- last id done in the current pass; 0 = no pass running
+  pass_completed_at TIMESTAMPTZ,                     -- when the last full pass ended
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE public.maintenance_cursors IS
+  'ADO-646: the place of a batched maintenance job in its pass (after_id) and when its last pass ended, so the job resumes across calls and RSS runs. One row per job; written only by the job function (retire_old_article_embeddings). service_role only.';
+
+ALTER TABLE public.maintenance_cursors ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.maintenance_cursors FROM PUBLIC, anon, authenticated;
+
+-- Earlier review drafts of this migration had other signatures; none was applied anywhere.
 DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(integer, integer);
 DROP FUNCTION IF EXISTS public.retire_old_article_embeddings(bigint, integer, integer);
 
-CREATE FUNCTION public.retire_old_article_embeddings(
-  p_after_story_id BIGINT  DEFAULT 0,
-  p_max_stories    INTEGER DEFAULT 5000,
-  p_max_ms         INTEGER DEFAULT 3000
+CREATE OR REPLACE FUNCTION public.retire_old_article_embeddings(
+  p_max_stories INTEGER DEFAULT 5000,
+  p_max_ms      INTEGER DEFAULT 3000,
+  p_force       BOOLEAN DEFAULT false
 )
 RETURNS TABLE (
   stories_cleared    INTEGER,  -- stories with at least one article changed
   embeddings_cleared INTEGER,  -- vectors set to NULL
   articles_stamped   INTEGER,  -- rows that got embedding_retired_at
+  stories_skipped    INTEGER,  -- stories busy in another transaction; done next pass
   took_ms            INTEGER,
-  more_pending       BOOLEAN,
-  next_story_id      BIGINT    -- cursor: pass it as p_after_story_id next time
+  more_pending       BOOLEAN   -- the pass is not finished: call again
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-  t0          TIMESTAMPTZ := clock_timestamp();
-  v_story_id  BIGINT;
-  v_seen      INTEGER := 0;
-  v_cleared   INTEGER;
-  v_stamped   INTEGER;
+  c_job      CONSTANT TEXT := 'retire_old_article_embeddings';
+  t0         TIMESTAMPTZ := clock_timestamp();
+  v_after    BIGINT;
+  v_done_at  TIMESTAMPTZ;
+  v_story_id BIGINT;
+  v_seen     INTEGER := 0;
+  v_need     INTEGER;
+  v_got      INTEGER;
+  v_cleared  INTEGER;
+  v_stamped  INTEGER;
 BEGIN
   -- NULL means no limit (a NULL comparison skips the check)
   IF p_max_stories < 1 OR p_max_ms < 1 THEN
@@ -109,56 +135,90 @@ BEGIN
       p_max_stories, p_max_ms USING ERRCODE = '22023';
   END IF;
 
-  stories_cleared    := 0;
-  embeddings_cleared := 0;
-  articles_stamped   := 0;
-  more_pending       := false;
-  next_story_id      := COALESCE(p_after_story_id, 0);
+  stories_cleared := 0; embeddings_cleared := 0; articles_stamped := 0; stories_skipped := 0;
+  more_pending := false;
+
+  -- The cursor row, locked without waiting: if another call holds it (an RSS run and a
+  -- hand-run at the same time), this one returns at once and leaves the work to that one.
+  INSERT INTO public.maintenance_cursors (job) VALUES (c_job) ON CONFLICT (job) DO NOTHING;
+  SELECT after_id, pass_completed_at INTO v_after, v_done_at
+    FROM public.maintenance_cursors WHERE job = c_job FOR UPDATE SKIP LOCKED;
+  IF NOT FOUND THEN
+    took_ms := (EXTRACT(EPOCH FROM (clock_timestamp() - t0)) * 1000)::integer;
+    RETURN NEXT;
+    RETURN;
+  END IF;
+
+  -- Between passes: the next one starts 7 days after the last one ended.
+  IF v_after = 0 AND v_done_at > now() - INTERVAL '7 days' AND NOT COALESCE(p_force, false) THEN
+    took_ms := (EXTRACT(EPOCH FROM (clock_timestamp() - t0)) * 1000)::integer;
+    RETURN NEXT;
+    RETURN;
+  END IF;
 
   FOR v_story_id IN
     SELECT s.id FROM public.stories s
-     WHERE s.id > COALESCE(p_after_story_id, 0)
+     WHERE s.id > v_after
      ORDER BY s.id
      LIMIT p_max_stories
   LOOP
-    -- The rule and the write in one statement: the whole story, or none of it.
-    WITH members AS (
-      SELECT a.id,
-             a.embedding_v1 IS NOT NULL      AS has_vector,
-             a.embedding_retired_at IS NULL  AS unstamped,
-             COALESCE(a.published_at, a.created_at) AS article_at
-        FROM public.article_story x
-        JOIN public.articles a ON a.id = x.article_id
-       WHERE x.story_id = v_story_id
-    ),
-    retirable AS (
-      SELECT 1
-        FROM public.stories s
-       WHERE s.id = v_story_id
-         AND s.first_seen_at < now() - INTERVAL '7 days'                    -- Judge window (NULL: never)
-         AND (SELECT MAX(m.article_at) FROM members m) < now() - INTERVAL '30 days'
-    ),
-    changed AS (
-      UPDATE public.articles a
-         SET embedding_v1         = NULL,
-             embedding_retired_at = COALESCE(a.embedding_retired_at, now())
-        FROM members m
-       WHERE a.id = m.id
-         AND (m.has_vector OR m.unstamped)
-         AND EXISTS (SELECT 1 FROM retirable)
-      RETURNING m.has_vector, m.unstamped
-    )
-    SELECT COUNT(*) FILTER (WHERE has_vector), COUNT(*) FILTER (WHERE unstamped)
-      INTO v_cleared, v_stamped
-      FROM changed;
+    v_seen  := v_seen + 1;
+    v_after := v_story_id;
 
-    IF v_cleared + v_stamped > 0 THEN
-      stories_cleared := stories_cleared + 1;
+    -- Lock the articles a retirement could change, without waiting. If one is
+    -- busy, the whole story waits for the next pass.
+    SELECT COUNT(*) INTO v_need
+      FROM public.article_story x JOIN public.articles a ON a.id = x.article_id
+     WHERE x.story_id = v_story_id AND (a.embedding_v1 IS NOT NULL OR a.embedding_retired_at IS NULL);
+    IF v_need > 0 THEN
+      SELECT COUNT(*) INTO v_got FROM (
+        SELECT 1 FROM public.article_story x JOIN public.articles a ON a.id = x.article_id
+         WHERE x.story_id = v_story_id AND (a.embedding_v1 IS NOT NULL OR a.embedding_retired_at IS NULL)
+           FOR UPDATE OF a SKIP LOCKED) locked;
     END IF;
-    embeddings_cleared := embeddings_cleared + v_cleared;
-    articles_stamped   := articles_stamped + v_stamped;
-    v_seen        := v_seen + 1;
-    next_story_id := v_story_id;
+
+    IF v_need = 0 THEN
+      NULL;  -- nothing left to retire in this story
+    ELSIF v_got < v_need THEN
+      stories_skipped := stories_skipped + 1;
+    ELSE
+      -- The rule and the write in one statement: the whole story, or none of it.
+      WITH members AS (
+        SELECT a.id,
+               a.embedding_v1 IS NOT NULL     AS has_vector,
+               a.embedding_retired_at IS NULL AS unstamped,
+               COALESCE(a.published_at, a.created_at) AS article_at
+          FROM public.article_story x
+          JOIN public.articles a ON a.id = x.article_id
+         WHERE x.story_id = v_story_id
+      ),
+      retirable AS (
+        SELECT 1
+          FROM public.stories s
+         WHERE s.id = v_story_id
+           AND s.first_seen_at < now() - INTERVAL '7 days'                    -- Judge window (NULL: never)
+           AND (SELECT MAX(m.article_at) FROM members m) < now() - INTERVAL '30 days'
+      ),
+      changed AS (
+        UPDATE public.articles a
+           SET embedding_v1         = NULL,
+               embedding_retired_at = COALESCE(a.embedding_retired_at, now())
+          FROM members m
+         WHERE a.id = m.id
+           AND (m.has_vector OR m.unstamped)
+           AND EXISTS (SELECT 1 FROM retirable)
+        RETURNING m.has_vector, m.unstamped
+      )
+      SELECT COUNT(*) FILTER (WHERE has_vector), COUNT(*) FILTER (WHERE unstamped)
+        INTO v_cleared, v_stamped
+        FROM changed;
+
+      IF v_cleared + v_stamped > 0 THEN
+        stories_cleared := stories_cleared + 1;
+      END IF;
+      embeddings_cleared := embeddings_cleared + v_cleared;
+      articles_stamped   := articles_stamped + v_stamped;
+    END IF;
 
     IF clock_timestamp() - t0 >= p_max_ms * INTERVAL '1 millisecond' THEN
       more_pending := true;
@@ -166,25 +226,35 @@ BEGIN
     END IF;
   END LOOP;
 
-  took_ms      := (EXTRACT(EPOCH FROM (clock_timestamp() - t0)) * 1000)::integer;
   more_pending := more_pending OR COALESCE(v_seen >= p_max_stories, false);
+  IF more_pending THEN
+    UPDATE public.maintenance_cursors SET after_id = v_after, updated_at = now() WHERE job = c_job;
+  ELSE
+    -- Walked past the last story: the pass is done.
+    UPDATE public.maintenance_cursors SET after_id = 0, pass_completed_at = now(), updated_at = now() WHERE job = c_job;
+  END IF;
+
+  took_ms := (EXTRACT(EPOCH FROM (clock_timestamp() - t0)) * 1000)::integer;
   RETURN NEXT;
 END;
 $$;
 
-COMMENT ON FUNCTION public.retire_old_article_embeddings(bigint, integer, integer) IS
-  'ADO-646: retires EVERY article of each story first seen 7+ days ago whose newest article (published_at, else created_at) is 30+ days old: embedding_v1 = NULL, embedding_retired_at set (kept if set). Whole stories only, decided from the articles in the same statement. Walks stories by id after p_after_story_id: at most p_max_stories per call, stopping after p_max_ms; NULL = no limit. Returns embeddings_cleared, articles_stamped, next_story_id (cursor) and more_pending. Caller: scripts/rss/story-maintenance.js (Sunday RSS runs). service_role only.';
-REVOKE ALL ON FUNCTION public.retire_old_article_embeddings(bigint, integer, integer) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.retire_old_article_embeddings(bigint, integer, integer) TO service_role;
+COMMENT ON FUNCTION public.retire_old_article_embeddings(integer, integer, boolean) IS
+  'ADO-646: weekly pass over all stories (cursor in maintenance_cursors). Retires EVERY article of each story first seen 7+ days ago whose newest article (published_at, else created_at) is 30+ days old: embedding_v1 = NULL, embedding_retired_at set (kept if set). Whole stories only, decided from the articles in the same statement; a story with a busy article is skipped (SKIP LOCKED) until the next pass. At most p_max_stories per call, stopping after p_max_ms; NULL = no limit. A new pass starts 7 days after the last one ended, or now with p_force. Caller: scripts/rss/story-maintenance.js (every RSS run). service_role only.';
+
+REVOKE ALL ON FUNCTION public.retire_old_article_embeddings(integer, integer, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.retire_old_article_embeddings(integer, integer, boolean) TO service_role;
 
 COMMIT;
 
 NOTIFY pgrst, 'reload schema';
 
--- Verify: the column and the function exist, service role only.
+-- Verify: the column, the cursor table (RLS on) and the function exist, service role only.
 SELECT
   (SELECT COUNT(*) FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'articles' AND column_name = 'embedding_retired_at')::int AS retired_col,
-  (SELECT COUNT(*) FROM pg_proc WHERE oid = to_regprocedure('public.retire_old_article_embeddings(bigint, integer, integer)'))::int AS retire_fn,
-  has_function_privilege('anon', 'public.retire_old_article_embeddings(bigint, integer, integer)', 'EXECUTE') AS anon_can_retire,
-  has_function_privilege('service_role', 'public.retire_old_article_embeddings(bigint, integer, integer)', 'EXECUTE') AS service_can_retire;
+  (to_regclass('public.maintenance_cursors') IS NOT NULL)::int AS cursors_table,
+  (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.maintenance_cursors')) AS rls_on,
+  (SELECT COUNT(*) FROM pg_proc WHERE oid = to_regprocedure('public.retire_old_article_embeddings(integer, integer, boolean)'))::int AS retire_fn,
+  has_function_privilege('anon', 'public.retire_old_article_embeddings(integer, integer, boolean)', 'EXECUTE') AS anon_can_retire,
+  has_function_privilege('service_role', 'public.retire_old_article_embeddings(integer, integer, boolean)', 'EXECUTE') AS service_can_retire;
