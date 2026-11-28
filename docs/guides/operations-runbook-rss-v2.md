@@ -639,7 +639,8 @@ Feed errors are not stored in a table: they are the `❌ Feed N failed:` lines i
 SELECT id, source_name, failure_count, last_failed_at, last_fetched_at
 FROM feed_registry
 WHERE is_active AND failure_count > 0
-ORDER BY failure_count DESC;
+ORDER BY failure_count DESC
+LIMIT 50;
 ```
 
 ---

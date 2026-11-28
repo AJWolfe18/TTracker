@@ -53,18 +53,18 @@ A failed run also posts **"Pipeline Failed: RSS Tracker - PROD"** to Discord wit
 | `assign-fronts: FAILED (no assignments made): ...` | The front sweep failed. The next run tries again. |
 | `refresh-tracker: batch timed out, retrying with N rows` | One batch hit the database time limit and was halved. Fine once in a while. |
 | `refresh-tracker: BEHIND ...` | Out of time with rows still waiting. Discord gets **"Homepage refresh fell behind"**; the next run continues. If it repeats every run, see ADO-638. |
-| `refresh-tracker: FAILED (previous flags remain): ...` | The refresh stopped on an error. Discord gets **"Homepage refresh failed"**; the homepage keeps its last good main line and counters until a run succeeds. |
+| `refresh-tracker: FAILED (previous flags remain): ...` | The refresh stopped on an error. Discord gets **"Homepage refresh failed"**. Batches finished before the error are kept; the rest of the homepage main line and counters stay as they were until a run succeeds. |
 | `🛑 RSS Tracker disabled via RSS_TRACKER_RUN_ENABLED` | The kill switch in the workflow file is off, so step 1 did nothing. |
 
 **Normal lines, useful for checking a run:**
 - `📋 Selected N feeds for processing`: how many feeds this run took.
-- `[candidate-gen] ANN block: N stories in Xms`: one per article. With migration 140 (ADO-635) it takes a few ms; hundreds of ms means the ADO-635 slowdown is back.
+- `[candidate-gen] ANN block: N stories in Xms`: one per article. With migration 140 (ADO-635) the search takes a few ms. The time includes the network, so one slow line means little; hundreds of ms on most articles is worth checking against ADO-635.
 - `{"type":"CLUSTERING_SUMMARY", ...}`: the run's totals, stories created and articles attached.
 - `refresh_tracker_derived rows_changed=N took_ms=N calls=N`: the homepage refresh finished (`took_ms` is the database time of all batches added up). `PENDING` at the end means it fell behind.
 
 ### 2. Check what was skipped
 
-Every piece of work the pipeline skips leaves a row in `pipeline_skips` (written by `recordSkip()` in `scripts/lib/skip-reasons.js`). Read them in the admin dashboard → **Skips** tab. The RSS run's rows use the pipelines `rss_fetch`, `embeddings`, `entity_extraction`, `clustering`, `front_assignment` and `tracker_refresh` (plus `story_enrichment`, only when the legacy GPT enrichment is switched on). Many `rss_fetch` / `freshness_filter` rows are normal: they are old articles dropped at fetch.
+Most work the pipeline skips leaves a row in `pipeline_skips` (written by `recordSkip()` in `scripts/lib/skip-reasons.js`). Not all: work cut off by the 4-minute limit, and articles the feed filters drop, show only in the run log. An empty Skips tab does not mean a clean run. Read them in the admin dashboard → **Skips** tab. The RSS run's rows use the pipelines `rss_fetch`, `embeddings`, `entity_extraction`, `clustering`, `front_assignment` and `tracker_refresh` (plus `story_enrichment`, only when the legacy GPT enrichment is switched on). Many `rss_fetch` / `freshness_filter` rows are normal: they are old articles dropped at fetch.
 
 ```sql
 SELECT pipeline, reason, count(*)
@@ -89,7 +89,9 @@ When today's `spent_usd` reaches $5, entity extraction is skipped (`entity_extra
   ```sql
   SELECT id, source_name, failure_count, last_fetched_at, last_failed_at
   FROM feed_registry
-  WHERE is_active AND failure_count >= 5;
+  WHERE is_active AND failure_count >= 5
+  ORDER BY failure_count DESC
+  LIMIT 50;
   ```
 - Fixing a feed (403s, moved URLs, disabling or adding a feed): [operations-runbook-rss-v2.md](../operations-runbook-rss-v2.md).
 
@@ -103,4 +105,4 @@ ORDER BY run_started_at DESC
 LIMIT 12;
 ```
 
-On PROD expect at least 12 runs a day (Netlify's 12, plus any late GitHub cron runs). Far fewer means the trigger is not firing: see the Troubleshooting table in [rss-prod-external-trigger.md](../rss-prod-external-trigger.md).
+On PROD expect at least 12 runs a day (Netlify's 12, plus any late GitHub cron runs). Far fewer: first compare with the Actions run list (`gh run list --workflow rss-tracker-prod.yml --limit 20`), because a run that hit `[WARNING] Failed to log run stats` leaves no row here. Few runs there too means the trigger is not firing: see the Troubleshooting table in [rss-prod-external-trigger.md](../rss-prod-external-trigger.md).
