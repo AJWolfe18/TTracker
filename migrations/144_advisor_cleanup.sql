@@ -35,9 +35,11 @@
 --      has no such policy).
 --   D) on_main_line(stories) (migration 138) gets the search_path of migration
 --      140. Its body names public.tracker_main_line in full, so results cannot
---      change. A function with SET is no longer inlined, which costs nothing
---      here: the homepage view v_tracker_stories has its own EXISTS, and the
---      callers (admin-fronts, the social script) read a few dozen stories.
+--      change. A function with SET is no longer inlined, so it runs once per
+--      row it is checked on. That stays cheap: the homepage view
+--      v_tracker_stories has its own EXISTS and never calls it; admin-fronts
+--      reads a page of stories by id; the social script filters on it only
+--      after alarm_level = 5, active and recent (dozens of rows).
 --   E) story_event: covering indexes for its 2 unindexed foreign keys.
 --      idx_story_event_update_event (event_update_id, event_id) replaces
 --      idx_story_event_event_update_id (event_update_id): same leading column
@@ -46,13 +48,19 @@
 --      (5,400 rows, 456 kB), so its writes wait milliseconds.
 -- APPLY: paste the whole file into the Supabase SQL Editor (TEST, then PROD),
 --   between pipeline runs. The DROP statements trigger a "destructive
---   operation" prompt: confirm Run. The articles drops go first, so the only
---   lock the transaction can wait for (5 s at most, lock_timeout) is taken
---   while it holds nothing else; on any error run ROLLBACK; alone, wait a
---   minute and run the file again. Needs migration 138. Idempotent.
+--   operation" prompt: confirm Run. Two transactions: the articles drops
+--   alone first, then the rest, so a wait on one table never holds a lock on
+--   another (each statement waits 5 s at most, lock_timeout). On any error
+--   run ROLLBACK; alone, wait a minute and run the whole file again: both
+--   transactions are idempotent. Needs migration 138.
 -- EXPECT: last result, one row: dropped_indexes_left = 0, eo_read_policies = 1,
---   pe_read_policies = 1, pending_policy_wrapped = true on PROD (NULL on TEST),
---   on_main_line_pinned = true, story_event_fk_indexes = 2, old_update_index = false.
+--   pe_read_policies = 1, other_rls_readers = 0, pending_policy_wrapped = true
+--   on PROD (NULL on TEST), on_main_line_pinned = true,
+--   story_event_fk_indexes = 2, old_update_index = false.
+--   other_rls_readers counts roles besides anon and authenticated that can
+--   SELECT executive_orders or political_entries and do not bypass RLS
+--   (0 on TEST and PROD on November 28, 2026): if it is ever not 0, those
+--   roles lost the read the dropped TO public policy gave them.
 -- ROLLBACK: BEGIN;
 --   CREATE INDEX idx_articles_url_hash ON public.articles (url_hash);
 --   CREATE INDEX ix_articles_entities_gin ON public.articles USING gin (entities);
@@ -91,6 +99,12 @@ DROP INDEX IF EXISTS public.ix_articles_keyphrases_gin;
 DROP INDEX IF EXISTS public.ix_articles_quote_hashes_gin;
 DROP INDEX IF EXISTS public.ix_articles_url_canonical;
 DROP INDEX IF EXISTS public.idx_articles_guid;
+
+COMMIT;
+
+BEGIN;
+
+SET LOCAL lock_timeout = '5s';
 
 -- ----------------------------------------------------------------------------
 -- PART B: one public read policy each on executive_orders and political_entries
@@ -161,8 +175,14 @@ SELECT
   (SELECT COUNT(*) FROM pg_policies
     WHERE schemaname = 'public' AND tablename = 'political_entries' AND permissive = 'PERMISSIVE'
       AND cmd IN ('SELECT', 'ALL') AND roles && ARRAY['anon', 'public']::name[])::int        AS pe_read_policies,
+  (SELECT COUNT(*) FROM pg_roles r
+    WHERE r.rolname NOT LIKE 'pg\_%' AND NOT r.rolsuper AND NOT r.rolbypassrls
+      AND r.rolname NOT IN ('anon', 'authenticated')
+      AND (has_table_privilege(r.oid, 'public.executive_orders', 'SELECT')
+        OR has_table_privilege(r.oid, 'public.political_entries', 'SELECT')))::int          AS other_rls_readers,
   (SELECT bool_and(qual ~* '\(\s*SELECT\s+auth\.role\(\)') FROM pg_policies
-    WHERE schemaname = 'public' AND tablename = 'pending_submissions')                       AS pending_policy_wrapped,
+    WHERE schemaname = 'public' AND tablename = 'pending_submissions'
+      AND policyname = 'Authenticated users can manage submissions')                         AS pending_policy_wrapped,
   (SELECT coalesce('search_path=pg_catalog, public, extensions' = ANY (proconfig), false)
      FROM pg_proc WHERE oid = 'public.on_main_line(public.stories)'::regprocedure)           AS on_main_line_pinned,
   (SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public'

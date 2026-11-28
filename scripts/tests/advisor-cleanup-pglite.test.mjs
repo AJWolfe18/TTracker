@@ -17,7 +17,8 @@ const M144 = migration('144_advisor_cleanup.sql');
 // pg_policies on PROD, November 28, 2026). `prod: false` builds TEST's shape: no "Public can read
 // all ..." policies, no pending_submissions policy, no idx_articles_guid.
 const schema = ({ prod }) => String.raw`
-create role anon; create role authenticated; create role service_role;
+-- service_role bypasses RLS on Supabase.
+create role anon; create role authenticated; create role service_role bypassrls;
 create schema auth;
 create function auth.role() returns text language sql stable
   as $$ select nullif(current_setting('request.jwt.claim.role', true), '') $$;
@@ -143,7 +144,7 @@ const READS = {
 };
 
 const EXPECT_PROD = {
-  dropped_indexes_left: 0, eo_read_policies: 1, pe_read_policies: 1, pending_policy_wrapped: true,
+  dropped_indexes_left: 0, eo_read_policies: 1, pe_read_policies: 1, other_rls_readers: 0, pending_policy_wrapped: true,
   on_main_line_pinned: true, story_event_fk_indexes: 2, old_update_index: false,
 };
 const EXPECT_TEST = { ...EXPECT_PROD, pending_policy_wrapped: null };
@@ -205,6 +206,9 @@ await test('pending_submissions: same access, auth.role() wrapped in a SELECT', 
 });
 
 await test('on_main_line: same answers under any search_path; grants unchanged', async () => {
+  const config = "select proconfig from pg_proc where oid = 'public.on_main_line(public.stories)'::regprocedure";
+  assert.equal((await one(before, config)).proconfig, null);
+  assert.deepEqual((await one(after, config)).proconfig, ['search_path=pg_catalog, public, extensions']);
   const q = 'select s.id from public.stories s where public.on_main_line(s) order by 1';
   const want = (await before.query(q)).rows;
   assert.equal(want.length, 571);
@@ -249,6 +253,13 @@ await test('re-run is a no-op with the same verify row', async () => {
   const policiesBefore = (await after.query('select tablename, policyname, qual from pg_policies order by 1, 2')).rows;
   assert.deepEqual(verifyRow(await after.exec(M144)), EXPECT_PROD);
   assert.deepEqual((await after.query('select tablename, policyname, qual from pg_policies order by 1, 2')).rows, policiesBefore);
+});
+
+await test('other_rls_readers flags a role that would lose the read the TO public policy gave it', async () => {
+  const db = await after.clone();
+  await db.exec('create role reporting; grant select on public.executive_orders to reporting;');
+  assert.equal(verifyRow(await db.exec(M144)).other_rls_readers, 1);
+  await db.close();
 });
 
 await test('TEST shape: applies, converges to the same policies, skips pending_submissions; re-run', async () => {
