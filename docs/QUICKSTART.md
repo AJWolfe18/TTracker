@@ -169,7 +169,7 @@ bash scripts/check-code-review.sh
 **Break Glass Scenarios:**
 - RSS pipeline frozen → Check `/docs/guides/troubleshooting/BREAK_GLASS_RSS_FIX.md`
 - Budget exceeded → See Budget Enforcement section in CLAUDE.md
-- Pipeline skipped work → admin dashboard Skips tab (`pipeline_skips`)
+- Pipeline skipped work → admin dashboard Failures tab (`pipeline_skips`)
 
 **Next Steps:** Read full `/CLAUDE.md` for complete context and architecture details.
 

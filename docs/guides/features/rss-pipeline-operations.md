@@ -56,7 +56,7 @@ A single read-only checker, `npm run verify:prod` (ADO-651), will replace this m
 
 ### 2. Check what was skipped
 
-Most work the pipeline skips leaves a row in `pipeline_skips` (written by `recordSkip()` in `scripts/lib/skip-reasons.js`). Not all: work cut off by the 4-minute limit, and articles the feed filters drop, show only in the run log. An empty Skips tab does not mean a clean run. Read them in the admin dashboard → **Skips** tab. The RSS run's rows use the pipelines `rss_fetch`, `embeddings`, `entity_extraction`, `clustering`, `front_assignment` and `tracker_refresh` (plus `story_enrichment`, only when the legacy GPT enrichment is switched on). Many `rss_fetch` / `freshness_filter` rows are normal: they are old articles dropped at fetch.
+Most work the pipeline skips leaves a row in `pipeline_skips` (written by `recordSkip()` in `scripts/lib/skip-reasons.js`). Not all: work cut off by the 4-minute limit, and articles the feed filters drop, show only in the run log. Read them in the admin dashboard → **Failures** tab (older docs call it the Skips tab). An empty Failures tab does not mean a clean run. The RSS run's rows use the pipelines `rss_fetch`, `embeddings`, `entity_extraction`, `clustering`, `front_assignment` and `tracker_refresh` (plus `story_enrichment`, only when the legacy GPT enrichment is switched on). Many `rss_fetch` / `freshness_filter` rows are normal: they are old articles dropped at fetch.
 
 ```sql
 SELECT pipeline, reason, count(*)
@@ -72,7 +72,7 @@ ORDER BY 3 DESC;
 SELECT day, spent_usd, openai_calls FROM budgets ORDER BY day DESC LIMIT 7;
 ```
 
-When today's `spent_usd` reaches $5, entity extraction is skipped (`entity_extraction` / `budget_exceeded` in Skips). This run's embedding and entity calls are not counted in `budgets`, so the table understates RSS spend. Cost rules: [budget-enforcement.md](../budget-enforcement.md).
+When today's `spent_usd` reaches $5, entity extraction is skipped (`entity_extraction` / `budget_exceeded` in the Failures tab). This run's embedding and entity calls are not counted in `budgets`, so the table understates RSS spend. Cost rules: [budget-enforcement.md](../budget-enforcement.md).
 
 ### 4. Check feed health
 

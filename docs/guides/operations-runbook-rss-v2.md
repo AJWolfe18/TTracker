@@ -466,7 +466,7 @@ VALUES (
 
 **Solution:**
 1. Search the run log with the one search in `docs/guides/features/rss-pipeline-operations.md` (section 1) and read around the clustering hits
-2. Review error messages for specific article IDs, and the `clustering` rows in the admin Skips tab
+2. Review error messages for specific article IDs, and the `clustering` rows in the admin Failures tab
 3. Test clustering manually:
    ```sql
    SELECT id, primary_headline, status, last_updated_at FROM stories WHERE story_hash = '<HASH>';
