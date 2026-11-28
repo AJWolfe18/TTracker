@@ -184,13 +184,13 @@ function shouldKeepItem(item, feedConfig) {
 }
 
 /**
- * Handle fetch_feed job from the job queue with P1 production fixes
- * @param {Object} job - Job payload with { feed_id, url, source_name }
+ * Fetch one feed and store its new articles (called by the inline RSS run, rss-tracker-supabase.js)
+ * @param {Object} feed - { feed_id, url, source_name }
  * @param {Object} db - Database client (Supabase)
  * @returns {Object} - Processing results
  */
-async function handleFetchFeed(job, db) {
-  const { feed_id, url, source_name } = job.payload;
+async function handleFetchFeed(feed, db) {
+  const { feed_id, url, source_name } = feed;
   const startTime = Date.now();
   const networkConfig = getNetworkConfig();
   
@@ -560,15 +560,7 @@ async function processArticleItemAtomic(item, feedUrl, sourceName, feedId, db, m
     throw new Error('Atomic upsert returned no result');
   }
 
-  // Result is now a JSONB object, not an array
-  const { article_id, is_new } = result;
-
-  return {
-    is_new,
-    article_id,
-    url: articleUrl,
-    title: title
-  };
+  return { is_new: result.is_new, article_id: result.article_id, url: articleUrl, title };
 }
 
 /**

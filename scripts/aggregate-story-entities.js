@@ -7,8 +7,7 @@
  *
  * This is a FREE operation (no OpenAI calls) - just SQL aggregation.
  *
- * Different from backfill-story-entities.js which enqueues story.enrich jobs.
- * This script directly aggregates existing article.entities into stories.
+ * It directly aggregates existing article.entities into stories.
  *
  * Features:
  *   - Defensive normalization (re-normalizes IDs even if already processed)

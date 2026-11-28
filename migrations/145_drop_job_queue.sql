@@ -268,49 +268,44 @@ DROP TRIGGER IF EXISTS trigger_enqueue_clustering ON public.articles;
 -- ----------------------------------------------------------------------------
 DO $migration$
 DECLARE
-  -- Every job-queue function on TEST or PROD (November 28, 2026), all overloads.
-  v_dead text[] := ARRAY[
+  -- Every job-queue RPC on TEST or PROD (November 28, 2026). Overloads differ per environment, so
+  -- they are dropped by name.
+  v_rpcs text[] := ARRAY[
     'claim_and_start_job', 'claim_next_job', 'cleanup_old_jobs', 'count_runnable_fetch_jobs',
     'diagnose_job_queue', 'enqueue_fetch_job', 'enqueue_job', 'finish_job', 'list_runnable_fetch_jobs',
-    'reset_failed_jobs', 'reset_stuck_jobs',
-    -- trigger functions: job_queue's own triggers, and TEST's articles trigger (PART B)
-    '_job_queue_sync_feed_id', 'job_queue_sync_legacy_type', 'trigger_enqueue_clustering', 'enqueue_clustering_job'];
+    'reset_failed_jobs', 'reset_stuck_jobs'];
   v_users text;
   v_fn    regprocedure;
 BEGIN
+  -- TEST's two job-writing trigger functions are dropped below too.
   SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_users
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
      AND p.prosrc ILIKE '%job_queue%'
-     AND NOT (n.nspname = 'public' AND p.proname = ANY (v_dead));
+     AND NOT (n.nspname = 'public'
+              AND p.proname = ANY (v_rpcs || ARRAY['trigger_enqueue_clustering', 'enqueue_clustering_job']));
   IF v_users IS NOT NULL THEN
     RAISE EXCEPTION 'still mention job_queue: % - nothing dropped', v_users;
   END IF;
 
   DROP VIEW IF EXISTS admin.feed_activity_hints;
 
-  -- The RPCs first: claim_next_job and claim_and_start_job return a job_queue row, so the table
-  -- cannot go before them.
+  -- The RPCs go before the table: claim_next_job and claim_and_start_job return a job_queue row.
   FOR v_fn IN
     SELECT p.oid::regprocedure FROM pg_proc p
-     WHERE p.pronamespace = 'public'::regnamespace AND p.proname = ANY (v_dead)
-       AND p.prorettype <> 'trigger'::regtype
-  LOOP
-    EXECUTE format('DROP FUNCTION %s', v_fn);
-  END LOOP;
-
-  DROP TABLE IF EXISTS public.job_queue;
-
-  -- Then the trigger functions, now that no trigger uses them.
-  FOR v_fn IN
-    SELECT p.oid::regprocedure FROM pg_proc p
-     WHERE p.pronamespace = 'public'::regnamespace AND p.proname = ANY (v_dead)
+     WHERE p.pronamespace = 'public'::regnamespace AND p.proname = ANY (v_rpcs)
   LOOP
     EXECUTE format('DROP FUNCTION %s', v_fn);
   END LOOP;
 END
 $migration$;
+
+DROP TABLE IF EXISTS public.job_queue;
+
+-- The trigger functions go after it: job_queue's own two triggers used the first two.
+DROP FUNCTION IF EXISTS public._job_queue_sync_feed_id(), public.job_queue_sync_legacy_type(),
+  public.trigger_enqueue_clustering(), public.enqueue_clustering_job();
 
 COMMIT;
 

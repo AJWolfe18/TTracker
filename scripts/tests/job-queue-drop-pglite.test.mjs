@@ -27,11 +27,6 @@ ALTER FUNCTION public.upsert_article_and_enqueue_jobs(text,text,text,timestamptz
   SET search_path = pg_catalog, public, extensions;`;
 const TEST_UPSERT_14 = createIn('031_fix_digest_schema_qualification.sql');
 
-const DEAD = ['claim_and_start_job', 'claim_next_job', 'cleanup_old_jobs', 'count_runnable_fetch_jobs',
-  'diagnose_job_queue', 'enqueue_fetch_job', 'enqueue_job', 'finish_job', 'list_runnable_fetch_jobs',
-  'reset_failed_jobs', 'reset_stuck_jobs', '_job_queue_sync_feed_id', 'job_queue_sync_legacy_type',
-  'trigger_enqueue_clustering', 'enqueue_clustering_job'];
-
 // Signatures as listed on each environment (pg_proc, November 28, 2026); bodies are stand-ins that read
 // the queue. claim_* return a job_queue row, like the real ones, so the table cannot be dropped first.
 const deadRpcs = ({ prod }) => [
@@ -51,8 +46,8 @@ const deadRpcs = ({ prod }) => [
     : ['enqueue_fetch_job(p_feed_id bigint, p_type text, p_payload jsonb, p_run_at timestamptz, p_hash text) returns bigint',
        'enqueue_fetch_job(p_type text, p_payload jsonb) returns bigint']),
 ].map((sig) => {
-  const returnsRow = sig.endsWith('public.job_queue');
-  return `create function public.${sig} language sql as $$ select ${returnsRow ? '*' : 'count(*)'} from public.job_queue ${returnsRow ? 'limit 1' : ''} $$;`;
+  const body = sig.endsWith('public.job_queue') ? 'select * from public.job_queue limit 1' : 'select count(*) from public.job_queue';
+  return `create function public.${sig} language sql as $$ ${body} $$;`;
 }).join('\n');
 
 const schema = ({ prod }) => String.raw`
@@ -121,6 +116,7 @@ const build = async (prod) => {
   return db;
 };
 const one = async (db, sql, params = []) => (await db.query(sql, params)).rows[0];
+const queueExists = async (db) => (await one(db, `select to_regclass('public.job_queue') is not null as x`)).x;
 const verifyRow = (results) => results.find((r) => r.fields[0]?.name === 'job_queue_exists')?.rows[0];
 const apply = async (db) => {
   const notices = [];
@@ -184,8 +180,9 @@ for (const prod of [true, false]) {
     const fn = `'public.upsert_article_and_enqueue_jobs(text,text,text,timestamptz,text,text,text,text,boolean,jsonb)'::regprocedure`;
     const shape = `select prosecdef, proconfig, has_function_privilege('anon', ${fn}, 'execute') as anon,
       has_function_privilege('service_role', ${fn}, 'execute') as svc from pg_proc where oid = ${fn}`;
-    assert.deepEqual(await one(after, shape), await one(before, shape));
-    assert.deepEqual(await one(after, shape), { prosecdef: true, proconfig: ['search_path=pg_catalog, public, extensions'], anon: false, svc: true });
+    const kept = await one(after, shape);
+    assert.deepEqual(kept, await one(before, shape));
+    assert.deepEqual(kept, { prosecdef: true, proconfig: ['search_path=pg_catalog, public, extensions'], anon: false, svc: true });
     assert.equal((await one(after, 'select public.count_articles()::int as n')).n, 2);
     await after.exec('insert into public.feed_registry values (1, null); update public.feed_registry set id = 1;');
     assert.ok((await one(after, 'select updated_at from public.feed_registry')).updated_at, 'set_updated_at still fires');
@@ -204,7 +201,7 @@ for (const prod of [true, false]) {
     const db = await before.clone();
     await db.exec('create function public.jobs_report() returns bigint language sql as $$ select count(*) from public.job_queue $$;');
     assert.match(await applyFails(db), /still mention job_queue: jobs_report\(\) - nothing dropped/);
-    assert.ok((await one(db, `select to_regclass('public.job_queue') is not null as x`)).x, 'job_queue kept');
+    assert.ok(await queueExists(db), 'job_queue kept');
     assert.match((await one(db, `select prosrc from pg_proc where proname = 'upsert_article_and_enqueue_jobs' limit 1`)).prosrc, /job_queue/,
       'upsert left as it was');
     await db.close();
@@ -214,22 +211,25 @@ for (const prod of [true, false]) {
     const db = await before.clone();
     await db.exec('create view public.pending_jobs as select id from public.job_queue;');
     assert.match(await applyFails(db), /depend/);
-    assert.equal((await one(db, `select count(*)::int as n from pg_proc where proname = any ($1)`, [DEAD])).n > 0, true);
+    assert.ok(await queueExists(db), 'job_queue kept');
+    assert.ok((await one(db, `select to_regprocedure('public.claim_next_job(text)') is not null as x`)).x, 'RPCs kept');
     await db.close();
   });
+
+  if (prod) {
+    await test('an upsert body the migration does not know, still writing jobs, stops it', async () => {
+      const db = await before.clone();
+      await db.exec(String.raw`
+create or replace function public.upsert_article_and_enqueue_jobs(p_url text, p_title text, p_content text, p_published_at timestamptz, p_feed_id text, p_source_name text, p_source_domain text, p_content_type text default 'news_report', p_is_opinion boolean default false, p_metadata jsonb default '{}'::jsonb)
+returns jsonb language plpgsql as $$ begin insert into public.job_queue(job_type) values ('x'); return '{}'::jsonb; end $$;`);
+      assert.match(await applyFails(db), /unknown version that still writes jobs - nothing changed/);
+      assert.ok(await queueExists(db));
+      await db.close();
+    });
+  }
 
   await before.close();
   await after.close();
 }
-
-await test('an upsert body the migration does not know, still writing jobs, stops it', async () => {
-  const db = await build(true);
-  await db.exec(String.raw`
-create or replace function public.upsert_article_and_enqueue_jobs(p_url text, p_title text, p_content text, p_published_at timestamptz, p_feed_id text, p_source_name text, p_source_domain text, p_content_type text default 'news_report', p_is_opinion boolean default false, p_metadata jsonb default '{}'::jsonb)
-returns jsonb language plpgsql as $$ begin insert into public.job_queue(job_type) values ('x'); return '{}'::jsonb; end $$;`);
-  assert.match(await applyFails(db), /unknown version that still writes jobs - nothing changed/);
-  assert.ok((await one(db, `select to_regclass('public.job_queue') is not null as x`)).x);
-  await db.close();
-});
 
 out(`job-queue-drop-pglite: ${passed()} tests passed`);

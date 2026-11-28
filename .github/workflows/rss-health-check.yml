@@ -1,14 +1,12 @@
 name: RSS Pipeline Health Check
 
 on:
-  # ADO-653: no push trigger. It existed to re-run the job-queue preflight after a change; that check is
-  # gone, and every check left reads PROD on a schedule or the daily dispatch.
+  # No push trigger (ADO-653): every check reads PROD, so a push has nothing to test.
   schedule:
     - cron: '41 */6 * * *'  # Every 6 hours (off-peak minute)
   # ADO-639: the Netlify scheduled function netlify/functions/health-check-trigger.mjs dispatches this
   # workflow on main once a day at 13:23 UTC. That run (or a manual one) does the two daily checks below;
-  # scheduled runs only offer to do them after 14:00 UTC as a backup (the
-  # "Daily run watchdog" step). Each daily check runs once per day whichever run starts it: it claims the
+  # scheduled runs only offer to do them after 14:00 UTC as a backup (the "Daily run watchdog" step). Each daily check runs once per day whichever run starts it: it claims the
   # day in the database first (daily_check_claims, migration 139, ADO-645).
   workflow_dispatch:
     inputs:
@@ -36,9 +34,6 @@ jobs:
       
       - name: Install dependencies
         run: npm ci
-
-      # ADO-653: the job-queue checks (preflight-check.js, diagnose-job-queue.js) were removed with the
-      # queue (TTRC-266 retired it; migration 145 drops it). Every check below tests the current pipeline.
 
       # ADO-586: alert when a Claude routine has gone silent (Judge, Stories; ADO-624 added SCOTUS,
       # EO, Pardons and the Election front agent). It reads PROD, so it
