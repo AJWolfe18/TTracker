@@ -10,7 +10,7 @@ How the current pipeline runs and how to debug it: [features/rss-pipeline-operat
 
 | Situation | Do this |
 |---|---|
-| PROD runs must stop now | Set the GitHub repository variable `ENABLE_PROD_SCHEDULES` to `false`: [rss-prod-external-trigger.md](../rss-prod-external-trigger.md), "Turning it off". |
+| PROD runs must stop now | 1. Set the GitHub repository variable `ENABLE_PROD_SCHEDULES` to `false`: no new Netlify or cron run starts (manual clicks still do). 2. Cancel any run already going or waiting: `gh run list --workflow rss-tracker-prod.yml --limit 5`, then `gh run cancel <run-id>`. For a hard stop of every start, revoke the trigger token: [rss-prod-external-trigger.md](../rss-prod-external-trigger.md), "Turning it off". |
 | No PROD runs for hours | Discord **"RSS PROD trigger (Netlify) failed"** and the Troubleshooting table in [rss-prod-external-trigger.md](../rss-prod-external-trigger.md). To run once by hand: GitHub → Actions → RSS Tracker - PROD → Run workflow on `main`. |
 | Runs fail every time | `gh run view <run-id> --log-failed`, then match the lines in [features/rss-pipeline-operations.md](../features/rss-pipeline-operations.md), section 1. |
 | Homepage main line or counters are stale | The refresh lines in that same table (ADO-638). |

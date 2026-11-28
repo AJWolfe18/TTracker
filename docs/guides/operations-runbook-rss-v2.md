@@ -283,7 +283,7 @@ SELECT
 **Cost Spike:**
 - ✅ **Threshold:** Daily spend > $0.50 (projected monthly > $15)
 - 🔴 **Action:** Check OpenAI usage, disable story enrichment if needed
-- 📊 **Check:** the `budgets` table (Budget Alerts below) and the OpenAI usage page
+- 📊 **Check:** the OpenAI usage page first. The `budgets` table (Budget Alerts below) does not count the RSS run's embedding and entity calls, so it understates RSS spend
 
 ### Warning Alerts (Monitor Closely)
 

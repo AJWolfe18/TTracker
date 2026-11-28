@@ -8,7 +8,7 @@
 
 ## ❌ DO NOT USE (Legacy Methods)
 
-These legacy methods create jobs in `job_queue` but **do not process them** because no worker is running:
+These legacy methods no longer run the pipeline. The first two only add jobs to `job_queue`, and nothing processes them:
 
 | Method | Why It Doesn't Work |
 |--------|---------------------|

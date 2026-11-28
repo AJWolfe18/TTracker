@@ -27,7 +27,7 @@ Steps 2 and 3 run even if step 1 failed, and never fail the job.
 
 - **PROD:** the Netlify scheduled function `rss-prod-trigger` (`netlify/functions/rss-prod-trigger.mjs`) every 2 hours, with GitHub's own cron as a late backup. Details, pausing and trigger troubleshooting: [rss-prod-external-trigger.md](../rss-prod-external-trigger.md).
 - **TEST:** manual only, `gh workflow run "RSS Tracker - TEST" --ref test`. Details: [triggering-rss-tracker-test.md](../triggering-rss-tracker-test.md).
-- If a PROD run is still going, the next one waits; two never run at once.
+- Two PROD runs never overlap. If one is still going, the next waits; at most one waits, and a newer trigger replaces it, so a **cancelled** run in the Actions list is expected.
 - **Retired, do not use:** the `rss-enqueue` edge function and `scripts/seed-fetch-jobs.js` put jobs in `job_queue`, and nothing processes that table any more. The RSS Pipeline Health Check workflow still runs `scripts/preflight-check.js` and `scripts/diagnose-job-queue.js`; they mostly test that retired queue and say nothing about this run.
 
 ## When something is wrong
@@ -37,7 +37,7 @@ Steps 2 and 3 run even if step 1 failed, and never fail the job.
 ```bash
 gh run list --workflow rss-tracker-prod.yml --limit 5   # TEST: rss-tracker-test.yml
 gh run view <run-id> --log-failed                        # only the failed step
-gh run view <run-id> --log | grep -E '❌|🚨|⏱|BEHIND|FAILED|ANN block error'   # problem lines from any run
+gh run view <run-id> --log | grep -E '❌|🚨|💥|⏱|⚠️|🛑|WARNING|Runtime limit|budget exceeded|timed out|BEHIND|FAILED|ANN block error'   # problem lines from any run
 ```
 
 A failed run also posts **"Pipeline Failed: RSS Tracker - PROD"** to Discord with a link to the log. All Discord alerts: [docs/reference/discord-alerts.md](../../reference/discord-alerts.md).
@@ -64,7 +64,7 @@ A failed run also posts **"Pipeline Failed: RSS Tracker - PROD"** to Discord wit
 
 ### 2. Check what was skipped
 
-Every piece of work the pipeline skips leaves a row in `pipeline_skips` (written by `recordSkip()` in `scripts/lib/skip-reasons.js`). Read them in the admin dashboard → **Skips** tab. The RSS run's rows use the pipelines `rss_fetch`, `embeddings`, `entity_extraction`, `clustering`, `front_assignment` and `tracker_refresh`. Many `rss_fetch` / `freshness_filter` rows are normal: they are old articles dropped at fetch.
+Every piece of work the pipeline skips leaves a row in `pipeline_skips` (written by `recordSkip()` in `scripts/lib/skip-reasons.js`). Read them in the admin dashboard → **Skips** tab. The RSS run's rows use the pipelines `rss_fetch`, `embeddings`, `entity_extraction`, `clustering`, `front_assignment` and `tracker_refresh` (plus `story_enrichment`, only when the legacy GPT enrichment is switched on). Many `rss_fetch` / `freshness_filter` rows are normal: they are old articles dropped at fetch.
 
 ```sql
 SELECT pipeline, reason, count(*)
