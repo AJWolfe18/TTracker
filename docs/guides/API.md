@@ -96,10 +96,6 @@ const response = await fetch(
 
 Supabase Edge Functions provide serverless API endpoints for the RSS system.
 
-### RSS Enqueue and Queue Stats (retired)
-
-`rss-enqueue` and `queue-stats` still exist in `supabase/functions/`, but they only add jobs to, or report on, `job_queue`, and nothing processes that table since ADO-643. Do not call them. How the pipeline runs now: `docs/guides/features/rss-pipeline-operations.md`.
-
 ### Stories Active
 
 **Endpoint**: `GET /functions/v1/stories-active`

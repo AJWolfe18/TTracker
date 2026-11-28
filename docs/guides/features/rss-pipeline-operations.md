@@ -28,7 +28,7 @@ Steps 2 and 3 run even if step 1 failed, and never fail the job.
 - **PROD:** the Netlify scheduled function `rss-prod-trigger` (`netlify/functions/rss-prod-trigger.mjs`) every 2 hours, with GitHub's own cron as a late backup. Details, pausing and trigger troubleshooting: [rss-prod-external-trigger.md](../rss-prod-external-trigger.md).
 - **TEST:** manual only, `gh workflow run "RSS Tracker - TEST" --ref test`. Details: [triggering-rss-tracker-test.md](../triggering-rss-tracker-test.md).
 - Two PROD runs never overlap. If one is still going, the next waits; at most one waits, and a newer trigger replaces it, so a **cancelled** run in the Actions list is expected.
-- **Retired, do not use:** the `rss-enqueue` edge function and `scripts/seed-fetch-jobs.js` put jobs in `job_queue`, and nothing processes that table any more. The RSS Pipeline Health Check workflow still runs `scripts/preflight-check.js` and `scripts/diagnose-job-queue.js`; they mostly test that retired queue and say nothing about this run.
+- **Removed:** the old job queue (`job_queue`, the `rss-enqueue` and `queue-stats` edge functions, the seed and preflight scripts) was deleted in ADO-653 (migration 145). Nothing else starts or feeds this run.
 
 ## When something is wrong
 

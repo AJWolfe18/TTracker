@@ -1,5 +1,7 @@
 # RSS System Documentation
 
+> **Archived (ADO-653, November 28, 2026).** This describes the retired job-queue pipeline (`rss-enqueue` → `job_queue` → worker). The queue, its edge functions and scripts are gone (migration 145). For the current pipeline see [docs/ARCHITECTURE.md](../../ARCHITECTURE.md) and [docs/guides/features/rss-pipeline-operations.md](../../guides/features/rss-pipeline-operations.md); for clustering, [docs/architecture/clustering-scoring.md](../../architecture/clustering-scoring.md).
+
 ## Overview
 
 TrumpyTracker's RSS system automatically ingests political news from curated feeds, clusters related articles into stories, and enriches them with AI analysis.

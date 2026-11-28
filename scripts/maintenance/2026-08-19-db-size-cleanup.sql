@@ -1,6 +1,9 @@
 -- ============================================================================
 -- DB SIZE CLEANUP — run by hand in the Supabase SQL Editor (PROD and/or TEST)
 -- Written 2026-08-19. Safe on both environments; nothing here is schema DDL.
+-- NOTE (ADO-653): migration 145 dropped job_queue. Skip every job_queue
+--   statement below (the old_job_queue_rows count in 1b, 2d and its VACUUM)
+--   if you run this again.
 --
 -- WHY THIS IS SAFE (verified against code on test branch @ 81ddf65):
 --   * Clustering only ever compares against stories in lifecycle_state

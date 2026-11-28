@@ -61,7 +61,6 @@ WHERE schemaname = 'public';
 
 **Current tables that should have RLS:**
 - `budgets` - internal cost tracking
-- `job_queue` - retired (ADO-643), keep it locked down
 
 **Tables that can be public (read-only):**
 - `stories` - public content

@@ -44,7 +44,6 @@ TrumpyTracker needs a unified admin dashboard to manage all content types, trigg
 |-----------|----------|--------|-----------|
 | **admin.html** | `/public/admin.html` | Legacy - JSON-based | Partial (UI patterns) |
 | **admin-supabase.html** | `/public/admin-supabase.html` | Active - Limited scope | Yes (foundation) |
-| **queue-stats API** | Edge function | Active | Yes (data source) |
 | **Auth utilities** | `supabase/functions/_shared/auth.ts` | Active | Yes |
 
 ### 1.2 What Exists vs What's Missing
