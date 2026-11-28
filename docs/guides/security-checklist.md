@@ -63,7 +63,7 @@ ORDER BY tablename;
 
 **Tables with restricted access (no public policies):**
 - `budgets` — internal cost tracking
-- `job_queue` — internal processing
+- `job_queue` — retired (ADO-643), keep it locked down
 
 **Tables with public read-only policies:**
 - `stories` — public content (SELECT only)

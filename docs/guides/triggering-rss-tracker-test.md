@@ -1,19 +1,19 @@
 # How to Trigger RSS Tracker on TEST Branch
 
 **Created:** 2025-11-16
-**Updated:** 2025-11-24
+**Updated:** November 28, 2026
 **Ticket:** TTRC-266
 
 ---
 
 ## ❌ DO NOT USE (Legacy Methods)
 
-These legacy methods create jobs in `job_queue` but **do not process them** because no worker is running:
+These legacy methods no longer run the pipeline. The first two only add jobs to `job_queue`, and nothing processes them:
 
 | Method | Why It Doesn't Work |
 |--------|---------------------|
-| `bash scripts/monitoring/trigger-rss.sh` | Creates jobs in queue, but no worker processes them |
-| `curl .../rss-enqueue` Edge Function | Same - creates orphaned jobs |
+| `curl .../rss-enqueue` Edge Function | Creates jobs in the queue, but nothing processes them |
+| `node scripts/seed-fetch-jobs.js` | Same - creates orphaned jobs |
 | The old job-queue worker | Deleted in ADO-643; nothing processes `job_queue` now |
 
 **The new system (TTRC-266) bypasses the job queue entirely.**
@@ -61,9 +61,9 @@ node scripts/rss-tracker-supabase.js
 # Expected output:
 # - 🚀 RSS Tracker starting (TEST)
 # - 📋 Selected X feeds for processing
-# - 🔗 Clustering X articles
-# - 🤖 Enriching X stories
+# - 🔗 Clustering X articles via hybrid scoring...
 # - ✅ RSS Tracker complete in X.Xs
+# (Story summaries come from the Claude Stories agent, not this script.)
 ```
 
 **Runtime:** ~2-4 minutes depending on feed count and clustering workload
@@ -133,16 +133,13 @@ SELECT COUNT(*) FROM get_unclustered_articles(10);
 
 ---
 
-## PROD Deployment
+## PROD
 
-After 48h TEST monitoring succeeds, deploy to PROD via PR:
+How PROD is started: `docs/guides/rss-prod-external-trigger.md`. Code reaches PROD by cherry-picking tested commits into a PR to `main` (`docs/guides/prod-deployment-checklist.md`), never by merging test into main.
 
-1. Create PR from test → main
-2. Merge PR (triggers PROD deployment)
-3. PROD workflow will auto-run every 2 hours (scheduled on main branch)
-4. Monitor: `SELECT * FROM admin.run_stats WHERE environment = 'prod'`
+Operating the pipeline (log lines, skips, budget, feed health): `docs/guides/features/rss-pipeline-operations.md`.
 
 ---
 
-**Last Updated:** 2025-11-16
-**Related:** TTRC-266, docs/plans/2025-11-16-ttrc-266-execution-checklist.md
+**Last Updated:** November 28, 2026 (ADO-649)
+**Related:** TTRC-266, docs/archive/plans-completed/2025-11-16-ttrc-266-execution-checklist.md

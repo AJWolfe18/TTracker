@@ -121,7 +121,6 @@ node scripts/apply-migrations.js
 ### Deployment
 ```bash
 # Deploy edge functions
-supabase functions deploy rss-enqueue
 supabase functions deploy stories-active
 
 # Check AI code review
@@ -151,7 +150,7 @@ bash scripts/check-code-review.sh
 
 ### Core Architecture
 - `/scripts/rss-tracker-supabase.js` - Inline RSS tracker (fetch, cluster, enrich)
-- `/supabase/functions/rss-enqueue/` - RSS job creation
+- `/docs/guides/features/rss-pipeline-operations.md` - How the RSS run works and how to debug it
 - `/migrations/` - Database schema evolution
 
 ### Frontend
@@ -168,9 +167,9 @@ bash scripts/check-code-review.sh
 ## 8. Emergency Contacts
 
 **Break Glass Scenarios:**
-- RSS pipeline frozen → Check `/docs/troubleshooting/BREAK_GLASS_RSS_FIX.md`
+- RSS pipeline frozen → Check `/docs/guides/troubleshooting/BREAK_GLASS_RSS_FIX.md`
 - Budget exceeded → See Budget Enforcement section in CLAUDE.md
-- Database issues → Check job_queue for stuck jobs
+- Pipeline skipped work → admin dashboard Failures tab (`pipeline_skips`)
 
 **Next Steps:** Read full `/CLAUDE.md` for complete context and architecture details.
 
