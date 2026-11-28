@@ -465,7 +465,7 @@ VALUES (
 **Cause:** SimHash collision, duplicate story_hash, or clustering logic error
 
 **Solution:**
-1. Check the run log for `❌ Clustering failed for <article id>:` and `[candidate-gen] ANN block error:` lines (`docs/guides/features/rss-pipeline-operations.md`)
+1. Search the run log with the one search in `docs/guides/features/rss-pipeline-operations.md` (section 1) and read around the clustering hits
 2. Review error messages for specific article IDs, and the `clustering` rows in the admin Skips tab
 3. Test clustering manually:
    ```sql
@@ -634,7 +634,7 @@ FROM (
 ```
 
 ### Recent Feed Errors
-Feed errors are not stored in a table: they are the `❌ Feed N failed:` lines in the run log. `feed_registry.failure_count` and `last_failed_at` show which feeds keep failing:
+Feed errors are not stored in a table: they are in the run log (use the one search in `docs/guides/features/rss-pipeline-operations.md`, section 1). `feed_registry.failure_count` and `last_failed_at` show which feeds keep failing:
 ```sql
 SELECT id, source_name, failure_count, last_failed_at, last_fetched_at
 FROM feed_registry

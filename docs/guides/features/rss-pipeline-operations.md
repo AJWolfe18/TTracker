@@ -36,31 +36,23 @@ Steps 2 and 3 run even if step 1 failed, and never fail the job.
 
 ```bash
 gh run list --workflow rss-tracker-prod.yml --limit 5   # TEST: rss-tracker-test.yml
-gh run view <run-id> --log-failed                        # only the failed step
-gh run view <run-id> --log | grep -iE '❌|🚨|💥|⏱|⚠️|🛑|warning|error|failed|runtime limit|budget exceeded|timed out|behind'   # problem lines from any run
+gh run view <run-id> --log | grep -iE "error|fail|fatal|timed? ?out|behind|limit|budget|disabled|took_ms|ANN block"
 ```
 
-A failed run also posts **"Pipeline Failed: RSS Tracker - PROD"** to Discord with a link to the log. All Discord alerts: [docs/reference/discord-alerts.md](../../reference/discord-alerts.md).
+Use this one search for every run, green or red. The exact wording of log lines changes over time, so search broadly, then open the full log (`gh run view <run-id> --log`) and read the lines around each hit. A failed run also posts **"Pipeline Failed: RSS Tracker - PROD"** to Discord with a link to the log. All Discord alerts: [docs/reference/discord-alerts.md](../../reference/discord-alerts.md).
 
-**Lines that mean trouble:**
+What the hits usually mean:
+- **A feed failed:** its `failure_count` went up; the rest of the run goes on. After 5 failures in a row it is retried once a day (section 4).
+- **Runtime limit:** the run stopped early (`partial_success`); the next run picks up the rest.
+- **Fatal OpenAI error:** the key or billing is broken and the run fails. Check the `OPENAI_API_KEY` secret and the OpenAI account.
+- **Budget:** today's `budgets.spent_usd` reached $5, so entity extraction was skipped (section 3).
+- **Disabled:** the `RSS_TRACKER_RUN_ENABLED` kill switch in the workflow file is off, so step 1 did nothing.
+- **ANN block:** one line per article with how long the similarity search took. With migration 140 (ADO-635) that is a few ms. The time includes the network, so one slow line means little; hundreds of ms on most articles is worth checking against ADO-635. An ANN block *error* means the search failed, and the article still clustered on its other checks.
+- **took_ms:** the homepage refresh finished (`took_ms` is the database time of all its batches). A batch that timed out is retried at half the size, which is fine once in a while.
+- **Refresh behind or failed:** Discord also gets **"Homepage refresh fell behind"** or **"Homepage refresh failed"**. Batches finished before an error are kept; the rest of the homepage stays as it was until a run succeeds. If it repeats every run, see ADO-638.
+- **Front sweep failed:** no stories were assigned to fronts this run; the next run tries again.
 
-| Log line | What it means |
-|---|---|
-| `❌ Feed N failed: ...` | One feed failed and its `failure_count` went up. The rest of the run goes on. |
-| `⏱ Runtime limit reached (4 min), stopping feed processing` | The run stopped early (`partial_success`). The next run picks up the rest. |
-| `🚨 FATAL: OpenAI auth/payment error (...)` | The OpenAI key or billing is broken and the run fails. Check the `OPENAI_API_KEY` secret and the OpenAI account. |
-| `[candidate-gen] ANN block error: ...` | The similarity search failed (often a timeout). The article still clusters on its other checks, and a `clustering` / `ann_lookup_failed` skip row is written. |
-| `assign-fronts: FAILED (no assignments made): ...` | The front sweep failed. The next run tries again. |
-| `refresh-tracker: batch timed out, retrying with N rows` | One batch hit the database time limit and was halved. Fine once in a while. |
-| `refresh-tracker: BEHIND ...` | Out of time with rows still waiting. Discord gets **"Homepage refresh fell behind"**; the next run continues. If it repeats every run, see ADO-638. |
-| `refresh-tracker: FAILED (previous flags remain): ...` | The refresh stopped on an error. Discord gets **"Homepage refresh failed"**. Batches finished before the error are kept; the rest of the homepage main line and counters stay as they were until a run succeeds. |
-| `🛑 RSS Tracker disabled via RSS_TRACKER_RUN_ENABLED` | The kill switch in the workflow file is off, so step 1 did nothing. |
-
-**Normal lines, useful for checking a run:**
-- `📋 Selected N feeds for processing`: how many feeds this run took.
-- `[candidate-gen] ANN block: N stories in Xms`: one per article. With migration 140 (ADO-635) the search takes a few ms. The time includes the network, so one slow line means little; hundreds of ms on most articles is worth checking against ADO-635.
-- `{"type":"CLUSTERING_SUMMARY", ...}`: the run's totals, stories created and articles attached.
-- `refresh_tracker_derived rows_changed=N took_ms=N calls=N`: the homepage refresh finished (`took_ms` is the database time of all batches added up). `PENDING` at the end means it fell behind.
+A single read-only checker, `npm run verify:prod` (ADO-651), will replace this manual search once it is built.
 
 ### 2. Check what was skipped
 
