@@ -39,7 +39,7 @@ TrumpyTracker uses Supabase (PostgreSQL) with the RSS v2 story clustering archit
 | search_vector | TSVECTOR | Full-text search index |
 | confidence_score | NUMERIC | Clustering confidence |
 | entity_counter | JSONB | Entity mention counts |
-| lifecycle_state | TEXT | 'emerging', 'developing', 'mature' |
+| lifecycle_state | TEXT | Clustering age: `emerging` (newest article < 6 h old), `growing` (< 48 h), `stable` (< 120 h), `stale` (older; a new article needs `canReopenStaleStory` to join). Set every RSS run by `age_story_lifecycle_states()` (migration 142, ADO-646) from `latest_article_published_at`, else `first_seen_at`. `closed` / `archived` are allowed by the CHECK but only set by hand; aging never writes or overwrites them. Separate from `status` |
 | thresholds_profile | TEXT | Clustering threshold profile |
 | top_entities | TEXT[] | Top entities in story |
 | enrichment_status | TEXT | Enrichment pipeline status |
@@ -79,6 +79,8 @@ TrumpyTracker uses Supabase (PostgreSQL) with the RSS v2 story clustering archit
 | metadata | JSONB | Feed item metadata (author, feed_url, original_guid, categories). PROD stored `{}` for every row until migration 130 (ADO-600) |
 | feed_id | TEST: BIGINT / PROD: TEXT | feed_registry.id of the feed the article came from (no FK on PROD). PROD stored NULL until migration 130 (ADO-600); the type differs between environments, so filter with `feed_id=eq.<id>`, never rely on numeric comparison |
 | opinion_flag | BOOLEAN | Opinion piece; clustering applies an opinion penalty (scripts/rss/scoring.js). Written on TEST only: PROD's ingest RPC deliberately does not write it yet (ADO-600, changes clustering) |
+| embedding_v1 | VECTOR(1536) | Article embedding, used to cluster the article and to recompute its story's centroid. No search index (ix_articles_emb_v1_hnsw dropped, migration 141). NULL either not embedded yet or retired |
+| embedding_retired_at | TIMESTAMPTZ | ADO-646 (migration 143): when `retire_old_article_embeddings()` cleared `embedding_v1` because the whole story went 30+ days without a new article (never for a story first seen in the last 7 days). Runs on Sunday RSS runs. The RSS run does not re-embed these |
 
 **Deduplication:**
 - Composite unique on `(url_hash, published_date)`

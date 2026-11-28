@@ -25,6 +25,7 @@ import {
 } from './enrichment/enrich-stories-inline.js';
 import { extractArticleEntities } from './enrichment/extract-article-entities-inline.js';
 import { extractTopicSlug } from './rss/topic-extraction.js';
+import { runStoryMaintenance } from './rss/story-maintenance.js';
 
 // =====================================================================
 // Configuration & Constants
@@ -34,6 +35,9 @@ const RUNTIME_LIMIT_MS = 4 * 60 * 1000; // 4 minutes
 const MAX_FEEDS_PER_RUN = 30;
 const DAILY_BUDGET_LIMIT = 5.00; // $5/day
 const ESTIMATED_COST_PER_STORY = 0.003; // GPT-4o-mini average
+// ADO-646: story maintenance should be done 4m20s into the run (the workflow step times
+// out at 5 minutes, and one call can overrun its budget by ~4 s).
+const MAINTENANCE_END_MS = RUNTIME_LIMIT_MS + 20 * 1000;
 
 // =====================================================================
 // RSS Tracker Class
@@ -201,12 +205,20 @@ export class RSSTracker {
       // Query ALL articles without embeddings (no time filter - clears backlog)
       // TTRC-320: Order by NEWEST first - prioritize current run's articles
       // Old logic (ascending: true) caused 54% of new articles to miss embeddings
-      const { data: articles, error } = await this.supabase
-        .from('articles')
-        .select('id, title, content, excerpt')
-        .is('embedding_v1', null)
-        .order('created_at', { ascending: false })
-        .limit(100);
+      // ADO-646: an embedding retired on purpose (old story, migration 143) stays NULL.
+      const articlesToEmbed = (skipRetired) => {
+        let query = this.supabase
+          .from('articles')
+          .select('id, title, content, excerpt')
+          .is('embedding_v1', null);
+        if (skipRetired) query = query.is('embedding_retired_at', null);
+        return query.order('created_at', { ascending: false }).limit(100);
+      };
+      let { data: articles, error } = await articlesToEmbed(true);
+      if (error?.code === '42703') {
+        // Migration 143 not applied yet: no embedding has been retired, so the old query is exact.
+        ({ data: articles, error } = await articlesToEmbed(false));
+      }
 
       if (error) {
         console.error('❌ Failed to query articles for embedding:', error.message);
@@ -640,6 +652,18 @@ export class RSSTracker {
   }
 
   // ===================================================================
+  // Story Maintenance (ADO-646)
+  // ===================================================================
+
+  /**
+   * Age stories every run and retire old article embeddings on Sundays
+   * (scripts/rss/story-maintenance.js), aiming to finish MAINTENANCE_END_MS into the run.
+   */
+  async maintainStories() {
+    await runStoryMaintenance(this.supabase, { endBy: this.startTime + MAINTENANCE_END_MS, log: console.log });
+  }
+
+  // ===================================================================
   // Run Stats Logging
   // ===================================================================
 
@@ -720,7 +744,10 @@ export class RSSTracker {
         await this.enrichStories();
       }
 
-      // 6. Log final stats
+      // 6. Story aging + the Sunday embedding retirement (ADO-646). Never throws.
+      await this.maintainStories();
+
+      // 7. Log final stats
       await this.finalizeRunStats();
 
       const elapsed = ((Date.now() - this.startTime) / 1000).toFixed(1);
