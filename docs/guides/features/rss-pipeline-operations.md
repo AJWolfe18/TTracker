@@ -43,7 +43,7 @@ Use this one search for every run, green or red. The exact wording of log lines 
 
 What the hits usually mean:
 - **A feed failed:** its `failure_count` went up; the rest of the run goes on. After 5 failures in a row it is retried once a day (section 4).
-- **Runtime limit:** the run stopped early (`partial_success`); the next run picks up the rest.
+- **Runtime limit:** embedding and entity extraction each stop early to leave time for clustering, and the run itself stops starting new work at 4 minutes (then logged as `partial_success`). Either way the next run picks up the rest.
 - **Fatal OpenAI error:** the key or billing is broken and the run fails. Check the `OPENAI_API_KEY` secret and the OpenAI account.
 - **Budget:** today's `budgets.spent_usd` reached $5, so entity extraction was skipped (section 3).
 - **Disabled:** the `RSS_TRACKER_RUN_ENABLED` kill switch in the workflow file is off, so step 1 did nothing.
