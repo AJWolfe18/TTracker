@@ -49,8 +49,11 @@
 -- APPLY: paste the whole file into the Supabase SQL Editor (TEST, then PROD),
 --   between pipeline runs. The DROP statements trigger a "destructive
 --   operation" prompt: confirm Run. Two transactions: the articles drops
---   alone first, then the rest, so a wait on one table never holds a lock on
---   another (each statement waits 5 s at most, lock_timeout). On any error
+--   alone first, then the rest, so articles is never locked while the
+--   migration waits on another table. In the second transaction a wait on
+--   one small table (political_entries, pending_submissions, story_event) can
+--   still hold the locks already taken on the earlier ones; each lock request
+--   waits 5 s at most (lock_timeout), then the transaction fails. On any error
 --   run ROLLBACK; alone, wait a minute and run the whole file again: both
 --   transactions are idempotent. Needs migration 138.
 -- EXPECT: last result, one row: dropped_indexes_left = 0, eo_read_policies = 1,
