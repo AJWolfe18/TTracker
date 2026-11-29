@@ -1,0 +1,70 @@
+Run `git status` and `git log -3 --oneline` first; stop and say so if you cannot see this repo's working tree.
+
+# Codex review brief: ADO-656, admin Judge tab "Merge selected"
+
+## Goal
+
+Josh (the owner) said on November 29, 2026 that reviewing the Clustering Judge's merge suggestions is too slow. Each pair took: click merge…, wait for a preview popup, click Merge, wait for the call, wait for the whole list to reload. While one merge ran, a tab-wide busy flag (`manualBusy`) disabled every other row's buttons.
+
+This change makes it faster:
+- Each un-merged Judge row gets a tick box, and a sticky "Merge selected (N)" bar appears. One confirm lists every pair (kept story, absorbed story, articles moving), with a swap per pair. Then the merges run in the background.
+- A running merge locks only its own row ("Queued…", "Merging…", then the result inline). The other rows stay clickable, and the list is not reloaded after a merge or dismiss (the ↻ button still reloads it).
+- The merge loop is shared with the Stories tab "Combine" dialog (ADO-60). No new edge function, no bulk RPC: every merge is still its own `admin-judge-merge` call, logged and individually undoable with unmerge. The existing `admin-judge-merge` function gets one small change: `via: 'judge_bulk'` skips the per-merge Tracker refresh (like `via: 'stories_combine'` already does), and the runner sends one `refresh` after the batch.
+
+## Acceptance criteria
+
+1. Josh can tick several Judge rows and merge them with one confirm, with no per-pair popup.
+2. While a merge runs, the other rows' merge/dismiss buttons stay usable; only the running row is locked.
+3. Each row shows its own result inline (merged with articles moved / already merged / failed with reason); one failure does not stop the rest.
+4. Chained pairs (sharing a story) run in order and never race; a test covers A+B then B+C.
+5. Each merge still writes its own audit row and can be unmerged from the Judge tab.
+6. The bulk runner is shared with the Stories tab Combine dialog (one code path), and the existing Combine tests still pass.
+7. Works at phone width (360px): tick boxes and the Merge selected button are reachable.
+
+## What to review
+
+Commit range: `b3230a6..HEAD` on this worktree branch.
+
+Files changed:
+- `public/admin.html` (in-browser React/JSX, one big `text/babel` script)
+  - Between the `// bulkCombine:start` / `// bulkCombine:end` markers: new `runMergeJobs`, `mergeOneJob`, `createStoryLock`, `buildPairPlan`.
+  - Just after the markers: `invokeAdminJudgeMerge` and `loadMergePreviews` (moved out of `CombineStoriesModal`, now shared), and the page-wide `judgeStoryLock`.
+  - `CombineStoriesModal`: `runCombine` now calls `runMergeJobs` and `loadInfo` calls `loadMergePreviews` (same behavior: one merge at a time, `via: 'stories_combine'`, lost-reply re-check, one Tracker refresh at the end, now sent by the runner).
+- `supabase/functions/admin-judge-merge/index.ts`: `inBatch = via is 'stories_combine' or 'judge_bulk'` skips the per-merge refresh. The judge-log rationale for `judge_bulk` is the normal Judge-tab text. Backward compatible: an old deploy ignores `judge_bulk` (it refreshes per merge, as today) and already supports `action: 'refresh'`.
+  - New `JudgeMergeConfirmModal` (just above `JudgeTab`).
+  - `JudgeTab`: tick boxes, the "Merge selected" bar, `runPairs`, background `handleDismiss`, per-row status, the per-story lock. Root container switched from grid to flex column so the sticky bar can stick.
+- `scripts/tests/admin-judge-bulk-merge.test.mjs` (new) and `scripts/tests/admin-bulk-combine.test.mjs` (one contract assertion moved to follow the loop into the shared runner).
+- `package.json`: `qa:admin-bulk-combine` now also runs the new test (it is part of `qa:smoke`).
+
+## Design decisions and why
+
+1. **Shared runner, sequential.** `runMergeJobs` is the Combine loop lifted out: one merge per job, in order, a failure never stops the rest, and (when `via` is set) one Tracker refresh after the batch if anything merged. The Judge tab and Combine both call it.
+2. **Per-story lock (`createStoryLock`, one page-wide instance `judgeStoryLock`).** A batch runs sequentially, but Josh can also click a single row's merge… or dismiss while a batch runs. The lock makes any two tasks that touch the same story wait for each other; unrelated pairs run side by side. Every `admin-judge-merge` write takes it: Judge row merges and dismisses, the Manual Merge card, unmerge (`callJudgeMerge`, previews excluded) and the Stories tab Combine. Each merge attempt locks the two stories it actually touches, so a redirected attempt (3) re-takes the lock on its new target (released and re-acquired, never nested, so no deadlock). The lock and the rows' in-flight/status store (`judgeRowWork`) live at page level, so leaving and reopening the Judge tab mid-batch still shows queued rows and keeps the ordering. `invokeAdminJudgeMerge` gives up after 90 seconds so a stuck call cannot hold the lock forever (the lost-reply re-check then runs).
+3. **Redirect when the kept story was already merged (Judge only, `followMergedKeeper: true`).** For A+B then B+C, B is gone by the time B+C runs. The server answers `survivor_is_merged` with `survivor_points_to = A`; `mergeOneJob` retries with A as the kept story (a visited set stops a corrupt loop), so the chain ends as one story. Combine leaves it off: a keeper merged away mid-batch is reported as failed, as before, because Josh picked that keeper. The row says "#B was already merged into #A, so this went there: Merged — n articles moved". If the absorbed story was already merged, the server's own `loser_already_merged` skip is shown as "Already merged into #X — nothing to do" (not an error). If the kept story already sits inside the absorbed one, it is reported as already merged without a second call. The confirm list (`buildPairPlan`) shows the same outcome in advance from fresh previews.
+   - This is a judgment call: the card text could also be read as "report B+C as already merged and leave C alone". We chose to follow the chain because the Judge flagged both pairs as the same event, and the confirm shows it before anything runs.
+4. **No list reload after a merge or dismiss.** Rows report inline; Home's Judge count is refreshed once per batch (`onReviewChanged`). A later reload (↻, a filter, an unmerge) drops finished row statuses (fresh server data wins) but keeps queued/running ones and failures, and drops ticks on rows that are gone. `judge_bulk` merges are logged with the rationale "Manual merge via admin Judge tab (Merge selected): …".
+5. **One Tracker refresh per batch.** `refresh_tracker_derived()` re-applies the main-line rule over all stories; running it after each of up to 100 merges was the main avoidable cost. Judge batches now send `via: 'judge_bulk'` and one `refresh` at the end, the same pattern Combine already used.
+6. **The Manual Merge card (merge by typed ids) and the unmerge popup are unchanged** and still use `manualBusy`, which now only disables their own popup buttons.
+
+## What was verified
+
+- `node scripts/tests/admin-judge-bulk-merge.test.mjs`: 18/18. A fake `admin-judge-merge` that behaves like `merge_stories` (migration 102) and fails the test if two calls touching the same story are ever in flight together. Covers A+B then B+C, already-merged cases, failures not stopping the rest, the lost-reply re-check, a redirect loop, Combine not redirecting, the redirected attempt waiting on its new target's lock, one refresh per batch, the lock (row click during a batch waits; unrelated pairs do not), the confirm plan, and the Judge tab wiring (page-wide lock and row store, every write locked, timeout). A mutation check (lock removed) makes the lock test fail.
+- `node scripts/tests/admin-bulk-combine.test.mjs`: 17/17.
+- `npm run qa:smoke`: passes.
+- `@babel/parser` parses the `text/babel` script.
+- Local browser run at 360x780 in Chrome (Playwright), every Supabase call mocked (no shared system touched): ticked 3 rows, the sticky bar stays at the top while scrolled, the confirm lists the 3 pairs with the chain note, the merges ran in the background while a dismiss on a 4th row ran and finished; results inline; page width stayed 360px. Call order seen: merge 1<-2, dismiss 6<-7, merge 2<-3 (refused), merge 1<-3, merge 4<-5, then one refresh.
+- `/simplify` (4 reviewers) and `/code-review medium` were run and their findings fixed before this brief.
+
+## Risks to probe
+
+- The lock + redirect: can any interleaving of a batch, single-row clicks, the Manual Merge card and unmerge still send two writes touching the same story at once, or merge into a story the user did not expect? Can the lock deadlock?
+- The 90-second timeout: the request keeps running on the server after the client gives up. The lost-reply re-check may run before the late merge commits and report "failed" for a merge that then lands. Acceptable?
+- `judgeRowWork` is a module-level store with listeners; check the subscribe/unsubscribe and that a reopened tab renders queued rows correctly.
+- Two concurrent `admin-judge-merge` calls in the same millisecond get the same `run_id` (`manual-admin-<Date.now()>`); `merge_stories` caps merges per run at 10. Is anything else keyed on `run_id`?
+- Concurrent `refresh_tracker_derived()` calls (two batches finishing together). Migration 138 says concurrent refreshes are safe; confirm.
+- A batch whose final `refresh` call fails leaves the Tracker stale until the next pipeline run (same as Combine today). Acceptable?
+- React state: stale closures in `runPairs` / `handleDismiss` (they run long after the render that created them), the `inFlightRef` double-click guard, and the `[data]` effect that prunes ticks and statuses.
+- Combine behavior must be unchanged (results order, skipped rows, one refresh at the end, `onFinished`).
+- Phone layout: the tick box cell in the stacked `mobile-stack` table, the sticky bar (`.card` has `overflow: hidden`, so the bar sits outside the card).
+
+Please report findings ranked P1 / P2 / P3 with file:line, and say which are real versus speculative.

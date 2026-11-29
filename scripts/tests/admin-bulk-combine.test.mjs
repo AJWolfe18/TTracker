@@ -169,7 +169,9 @@ test('Tracker refresh: after a single merge/unmerge, and once per Combine batch 
   const calls = mergeFn.match(/await refreshTracker\(supabase\)/g) || [];
   assert.equal(calls.length, 3, 'expected refreshTracker in the refresh action, after unmerge, and after a non-Combine merge');
   assert.match(mergeFn, /rpc\('refresh_tracker_derived'\)/);
-  assert.match(mergeFn, /fromStoriesCombine \? undefined : await refreshTracker\(supabase\)/);
+  // ADO-656: the Judge tab "Merge selected" (via=judge_bulk) is a batch too.
+  assert.match(mergeFn, /const inBatch = fromStoriesCombine \|\| body\.via === 'judge_bulk'/);
+  assert.match(mergeFn, /inBatch \? undefined : await refreshTracker\(supabase\)/);
   assert.match(mergeFn, /action === 'refresh'/);
   assert.match(adminHtml, /invokeMerge\(\{ action: 'refresh' \}\)/);
 });
@@ -178,9 +180,12 @@ test('the Combine dialog goes through admin-judge-merge, one merge per story (no
   assert.ok(COMBINE_MAX_STORIES >= 2 && COMBINE_MAX_STORIES <= 25);
   const modal = adminHtml.match(/function CombineStoriesModal[\s\S]*?\n {8}}\n/);
   assert.ok(modal, 'CombineStoriesModal not found');
-  assert.match(modal[0], /functions\.invoke\('admin-judge-merge'/);
-  assert.match(modal[0], /for \(const s of plan\.toMerge\)/);
+  // ADO-656: the loop lives in runMergeJobs, shared with the Judge tab's "Merge selected".
+  assert.match(modal[0], /invokeAdminJudgeMerge\(supabase, password, body\)/);
+  assert.match(modal[0], /runMergeJobs\(\s*plan\.toMerge\.map/);
   assert.match(modal[0], /busyRef\.current/);
+  assert.match(adminHtml, /async function invokeAdminJudgeMerge[\s\S]*?functions\.invoke\('admin-judge-merge'/);
+  assert.match(helperSrc[1], /for \(const job of jobs\)/);
 });
 
 test('Stories tab refreshes the list and Home\'s Judge count after a combine', () => {
