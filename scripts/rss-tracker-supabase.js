@@ -672,9 +672,11 @@ export class RSSTracker {
   /**
    * Age stories and continue the weekly embedding retirement, every run
    * (scripts/rss/story-maintenance.js), aiming to finish MAINTENANCE_END_MS into the run.
+   * The results go into this.stats, which the run's end-of-run stats line prints; problems also
+   * write pipeline_skips rows.
    */
   async maintainStories() {
-    await runStoryMaintenance(this.supabase, { endBy: this.startTime + MAINTENANCE_END_MS, log: console.log });
+    this.stats.story_maintenance = await runStoryMaintenance(this.supabase, { endBy: this.startTime + MAINTENANCE_END_MS });
   }
 
   // ===================================================================

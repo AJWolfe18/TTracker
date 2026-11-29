@@ -29,13 +29,12 @@ const STEPS = [
 // The housekeeping never takes more than a minute of the run.
 const MAX_BUDGET_MS = 60 * 1000;
 
-async function runStep(supabase, step, job, { budgetMs, now, log }) {
+async function runStep(supabase, step, job, { budgetMs, now }) {
   const skip = (reason, metadata) => recordSkip(supabase, {
     pipeline: PIPELINES.STORY_MAINTENANCE, reason, entity_type: 'pipeline', entity_id: step, metadata,
   });
   try {
     const result = await drainBatches(supabase, job, { budgetMs, now });
-    log(`[story-maintenance] ${step}: ${JSON.stringify(result)}`);
     if (result.pending) await skip(REASONS.MAINTENANCE_BEHIND, { step, ...result });
     // Work a job had to leave for later: rows another transaction held (rows_skipped,
     // stories_skipped), stories too big for a batched call (big_stories_skipped), or busy
@@ -44,7 +43,6 @@ async function runStep(supabase, step, job, { budgetMs, now, log }) {
     if (heldBack) await skip(REASONS.MAINTENANCE_SKIPPED, { step, ...result });
     return { step, ...result };
   } catch (err) {
-    log(`[story-maintenance] ${step} failed: ${err.message}`);
     await skip(REASONS.MAINTENANCE_FAILED, { step, code: err.code ?? null, error: String(err.message).slice(0, 300), applied: err.applied });
     return { step, error: err.message, applied: err.applied };
   }
@@ -55,14 +53,15 @@ async function runStep(supabase, step, job, { budgetMs, now, log }) {
  * part of what is left, so neither can starve the other, and time the retirement does not
  * need (most runs: no pass due) goes to aging.
  * @param {number} opts.endBy  epoch ms the housekeeping must finish by
- * @returns {Promise<{retire: object, aging: object}>}
+ * @returns {Promise<{retire: object, aging: object}>} each job's totals, or { error } (the RSS run
+ *   puts them in its stats line)
  */
-export async function runStoryMaintenance(supabase, { endBy, now = Date.now, log = () => {} }) {
+export async function runStoryMaintenance(supabase, { endBy, now = Date.now }) {
   const deadline = Math.min(endBy, now() + MAX_BUDGET_MS);
   const results = {};
   for (const [i, { key, step, job }] of STEPS.entries()) {
     const budgetMs = (deadline - now()) / (STEPS.length - i);
-    results[key] = await runStep(supabase, step, job, { budgetMs, now, log });
+    results[key] = await runStep(supabase, step, job, { budgetMs, now });
   }
   return results;
 }
