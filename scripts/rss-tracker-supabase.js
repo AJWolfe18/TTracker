@@ -25,6 +25,7 @@ import {
 } from './enrichment/enrich-stories-inline.js';
 import { extractArticleEntities } from './enrichment/extract-article-entities-inline.js';
 import { extractTopicSlug } from './rss/topic-extraction.js';
+import { runStoryMaintenance } from './rss/story-maintenance.js';
 
 // =====================================================================
 // Configuration & Constants
@@ -34,6 +35,9 @@ const RUNTIME_LIMIT_MS = 4 * 60 * 1000; // 4 minutes
 const MAX_FEEDS_PER_RUN = 30;
 const DAILY_BUDGET_LIMIT = 5.00; // $5/day
 const ESTIMATED_COST_PER_STORY = 0.003; // GPT-4o-mini average
+// ADO-646: story maintenance should be done 4m20s into the run (the workflow step times
+// out at 5 minutes, and one call can overrun its budget by ~4 s).
+const MAINTENANCE_END_MS = RUNTIME_LIMIT_MS + 20 * 1000;
 
 // =====================================================================
 // RSS Tracker Class
@@ -201,12 +205,22 @@ export class RSSTracker {
       // Query ALL articles without embeddings (no time filter - clears backlog)
       // TTRC-320: Order by NEWEST first - prioritize current run's articles
       // Old logic (ascending: true) caused 54% of new articles to miss embeddings
-      const { data: articles, error } = await this.supabase
+      // ADO-646: a retired article (old story, migration 143) is never embedded: the query
+      // skips it, and so does the save, in case it was retired while its embedding was made.
+      // Until migration 143 is applied the column does not exist (42703) and nothing has
+      // been retired, so both run without that filter.
+      const notRetired = (query) => (this.retiredColumn === false ? query : query.is('embedding_retired_at', null));
+      const articlesToEmbed = () => notRetired(this.supabase
         .from('articles')
         .select('id, title, content, excerpt')
-        .is('embedding_v1', null)
+        .is('embedding_v1', null))
         .order('created_at', { ascending: false })
         .limit(100);
+      let { data: articles, error } = await articlesToEmbed();
+      if (error?.code === '42703') {
+        this.retiredColumn = false;
+        ({ data: articles, error } = await articlesToEmbed());
+      }
 
       if (error) {
         console.error('❌ Failed to query articles for embedding:', error.message);
@@ -259,13 +273,13 @@ export class RSSTracker {
           }
 
           // Store as pgvector string format (matches existing pattern from worker)
-          const { error: updateError } = await this.supabase
+          const { error: updateError, count: saved } = await notRetired(this.supabase
             .from('articles')
             .update({
               embedding_v1: `[${embedding.join(',')}]`,
               embedding_model_v1: EMBEDDING_MODEL_V1
-            })
-            .eq('id', article.id);
+            }, { count: 'exact' })
+            .eq('id', article.id));
 
           if (updateError) {
             console.error(`❌ Failed to store embedding for ${article.id}:`, updateError.message);
@@ -276,6 +290,18 @@ export class RSSTracker {
               entity_type: 'article',
               entity_id: article.id,
               metadata: { cause: 'db_update_failed', message: updateError.message }
+            });
+            continue;
+          }
+
+          if (saved === 0) {
+            // Retired (or deleted) while its embedding was being made: keep it NULL.
+            await recordSkip(this.supabase, {
+              pipeline: PIPELINES.EMBEDDINGS,
+              reason: REASONS.EMBEDDING_RETIRED,
+              entity_type: 'article',
+              entity_id: article.id,
+              metadata: { cause: 'retired_before_save' }
             });
             continue;
           }
@@ -640,6 +666,20 @@ export class RSSTracker {
   }
 
   // ===================================================================
+  // Story Maintenance (ADO-646)
+  // ===================================================================
+
+  /**
+   * Age stories and continue the weekly embedding retirement, every run
+   * (scripts/rss/story-maintenance.js), aiming to finish MAINTENANCE_END_MS into the run.
+   * The results go into this.stats, which the run's end-of-run stats line prints; problems also
+   * write pipeline_skips rows.
+   */
+  async maintainStories() {
+    this.stats.story_maintenance = await runStoryMaintenance(this.supabase, { endBy: this.startTime + MAINTENANCE_END_MS });
+  }
+
+  // ===================================================================
   // Run Stats Logging
   // ===================================================================
 
@@ -720,7 +760,10 @@ export class RSSTracker {
         await this.enrichStories();
       }
 
-      // 6. Log final stats
+      // 6. Embedding retirement + story aging (ADO-646). Never throws.
+      await this.maintainStories();
+
+      // 7. Log final stats
       await this.finalizeRunStats();
 
       const elapsed = ((Date.now() - this.startTime) / 1000).toFixed(1);
