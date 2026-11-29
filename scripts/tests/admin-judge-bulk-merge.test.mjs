@@ -28,7 +28,7 @@ const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A fake admin-judge-merge: stories { id: { articles, mergedInto } }. Replies like merge_stories does.
 // Records every call, and fails the test if two calls touching the same story are ever in flight together.
-function fakeServer(stories, { delayMs = 5, failLoser = null, throwOnceForLoser = null } = {}) {
+function fakeServer(stories, { delayMs = 5, failLoser = null, throwOnceForLoser = null, noReplyForLoser = null } = {}) {
   const calls = [];
   const busy = new Map(); // story id -> calls in flight touching it
   let overlap = null;
@@ -55,6 +55,12 @@ function fakeServer(stories, { delayMs = 5, failLoser = null, throwOnceForLoser 
         throw new Error('Request timed out');
       }
       if (!s || !l) return { ok: false, reason: !s ? 'survivor_not_found' : 'loser_not_found' };
+      if (noReplyForLoser === body.loser_id && body.action === 'merge') {
+        noReplyForLoser = null;
+        // The client gives up, but the server finishes the merge later (after the re-check).
+        setTimeout(() => { l.mergedInto = body.survivor_id; s.articles += l.articles; l.articles = 0; }, delayMs * 3);
+        throw Object.assign(new Error('No reply after 90 seconds'), { noReply: true });
+      }
       if (failLoser === body.loser_id) return { ok: false, reason: 'run_merge_cap_reached' };
       if (l.mergedInto != null) return { ok: true, skipped: true, reason: 'loser_already_merged', survivor_id: l.mergedInto };
       if (s.mergedInto != null) return { ok: false, reason: 'survivor_is_merged', survivor_points_to: s.mergedInto };
@@ -73,22 +79,21 @@ function fakeServer(stories, { delayMs = 5, failLoser = null, throwOnceForLoser 
 const stories = (spec) => Object.fromEntries(Object.entries(spec).map(([id, articles]) => [id, { articles, mergedInto: null }]));
 
 // ---- the runner ----
-test('A+B then B+C: run in order, never together, and end as one story (C follows B into A)', async () => {
+test('A+B then B+C: run in order, never together; B+C reports "already merged into #A" and leaves C alone', async () => {
   const db = stories({ 1: 4, 2: 2, 3: 3 });
   const server = fakeServer(db);
   const results = await runMergeJobs(
     [{ key: 'ab', survivorId: 1, loserId: 2 }, { key: 'bc', survivorId: 2, loserId: 3 }],
-    { invokeMerge: server.invokeMerge, followMergedKeeper: true },
+    { invokeMerge: server.invokeMerge },
   );
   assert.equal(server.overlap(), null);
-  assert.deepEqual(results.map((r) => [r.key, r.kind]), [['ab', 'merged'], ['bc', 'merged']]);
+  assert.deepEqual(results.map((r) => [r.key, r.kind]), [['ab', 'merged'], ['bc', 'not_run']]);
+  assert.match(results[1].text, /#2 was already merged into #1, so nothing was written/);
   assert.equal(db[2].mergedInto, 1);
-  assert.equal(db[3].mergedInto, 1, 'C goes into A, where B now lives');
-  assert.equal(db[1].articles, 9);
-  assert.deepEqual(results[1], { ...results[1], survivorId: 1, loserId: 3 });
-  assert.match(results[1].text, /#2 was already merged into #1, so this went there: Merged — 3 articles moved/);
-  // One merge call each, plus the one redirected retry: merge 3 into 2 (refused), then 3 into 1.
-  assert.deepEqual(server.calls.map((c) => [c.survivor_id, c.loser_id]), [[1, 2], [2, 3], [1, 3]]);
+  assert.equal(db[3].mergedInto, null, 'C is never written to: the confirm showed B as the keeper, not A');
+  assert.equal(db[1].articles, 6);
+  // One merge call per pair, no retry against another story.
+  assert.deepEqual(server.calls.map((c) => [c.survivor_id, c.loser_id]), [[1, 2], [2, 3]]);
 });
 
 test('a pair whose story was already absorbed reports "already merged into #X", not an error', async () => {
@@ -96,11 +101,11 @@ test('a pair whose story was already absorbed reports "already merged into #X", 
   const server = fakeServer(db);
   const results = await runMergeJobs(
     [{ key: 'ab', survivorId: 1, loserId: 2 }, { key: 'cb', survivorId: 3, loserId: 2 }, { key: 'ba', survivorId: 2, loserId: 1 }],
-    { invokeMerge: server.invokeMerge, followMergedKeeper: true },
+    { invokeMerge: server.invokeMerge },
   );
   assert.deepEqual(results.map((r) => r.kind), ['merged', 'already', 'already']);
   assert.match(results[1].text, /Already merged into #1/);
-  assert.match(results[2].text, /#2 is part of #1 — nothing to do/);
+  assert.match(results[2].text, /Already merged: #2 is part of #1 — nothing to do/);
   assert.equal(db[3].mergedInto, null, 'C is left alone');
 });
 
@@ -125,49 +130,60 @@ test('a lost reply is re-checked: a merge that committed is reported as merged',
   assert.equal(server.calls.at(-1).action, 'preview');
 });
 
-test('a merge chain loop stops instead of retrying forever', async () => {
-  // Corrupt data: the stories to keep point at each other. The runner gives up after a few hops.
-  const db = stories({ 1: 1, 2: 1, 3: 1 });
-  db[1].mergedInto = 2;
-  db[2].mergedInto = 1;
-  const server = fakeServer(db);
-  const [row] = await runMergeJobs([{ key: 'a', survivorId: 1, loserId: 3 }], { invokeMerge: server.invokeMerge, followMergedKeeper: true });
-  assert.equal(row.kind, 'failed');
-  assert.ok(server.calls.length <= 5);
+test('no reply (timeout): result unknown, its stories are not touched again in the batch, and the refresh is still sent', async () => {
+  // The merge of 2 into 1 times out and commits only after the re-check; the runner can't know it landed.
+  const db = stories({ 1: 1, 2: 1, 3: 1, 4: 1, 5: 1 });
+  const server = fakeServer(db, { noReplyForLoser: 2 });
+  const lock = createStoryLock();
+  const results = await runMergeJobs(
+    [{ key: 'a', survivorId: 1, loserId: 2 }, { key: 'b', survivorId: 2, loserId: 3 }, { key: 'c', survivorId: 4, loserId: 5 }],
+    { invokeMerge: server.invokeMerge, via: 'judge_bulk', runExclusive: lock },
+  );
+  assert.deepEqual(results.map((r) => r.kind), ['unknown', 'not_run', 'merged']);
+  assert.match(results[0].text, /No reply after 90 seconds, so the result is unknown.*Reload to check/);
+  assert.match(results[1].text, /Not run: an earlier merge of #2 in this batch got no reply/);
+  assert.equal(server.calls.filter((c) => c.survivor_id === 2).length, 0, 'nothing sent for the blocked pair');
+  assert.equal(server.calls.at(-1).action, 'refresh');
+
+  // Only "unknown" results (no pair classified merged): the end-of-batch refresh is still sent.
+  const db2 = stories({ 1: 1, 2: 1 });
+  const lonely = fakeServer(db2, { noReplyForLoser: 2 });
+  const [row] = await runMergeJobs([{ key: 'a', survivorId: 1, loserId: 2 }], { invokeMerge: lonely.invokeMerge, via: 'judge_bulk' });
+  assert.equal(row.kind, 'unknown');
+  assert.deepEqual(lonely.calls.map((c) => c.action), ['merge', 'preview', 'refresh']);
 });
 
-test('without followMergedKeeper (Stories tab Combine), a keeper merged away mid-batch is a failure, not a redirect', async () => {
+test('no reply: a row click on the same stories waits until the batch ends', async () => {
+  const db = stories({ 1: 1, 2: 1, 3: 1, 4: 1 });
+  const server = fakeServer(db, { noReplyForLoser: 2, delayMs: 50 });
+  const lock = createStoryLock();
+  let lastPairDone = false;
+  const batch = runMergeJobs(
+    [{ key: 'a', survivorId: 1, loserId: 2 }, { key: 'c', survivorId: 3, loserId: 4 }],
+    { invokeMerge: server.invokeMerge, runExclusive: lock, onResult: (r) => { if (r.key === 'c') lastPairDone = true; } },
+  );
+  // One click queued while pair a's merge is still waiting for its reply, one after it timed out.
+  await tick(20);
+  const early = lock([1, 2], async () => lastPairDone);
+  await tick(105); // pair a has timed out (~100 ms); pair c is running (~100-150 ms)
+  const late = lock([1, 2], async () => lastPairDone);
+  await batch;
+  assert.equal(await early, true, 'a click queued during the wait does not slip in before the hold');
+  assert.equal(await late, true, 'a click after the timeout waits for the batch');
+});
+
+test('Stories tab Combine: a keeper merged away mid-batch reports "already merged", nothing is written', async () => {
   const db = stories({ 1: 1, 2: 1, 3: 1, 9: 1 });
   db[1].mergedInto = 9;
   const server = fakeServer(db);
-  const [row] = await runMergeJobs([{ key: 2, survivorId: 1, loserId: 2 }], { invokeMerge: server.invokeMerge });
-  assert.equal(row.kind, 'failed');
-  assert.match(row.text, /has itself been merged.*#9/);
+  const [row] = await runMergeJobs([{ key: 2, survivorId: 1, loserId: 2 }], { invokeMerge: server.invokeMerge, via: 'stories_combine' });
+  assert.equal(row.kind, 'not_run');
+  assert.match(row.text, /#1 was already merged into #9/);
   assert.equal(db[2].mergedInto, null);
-  assert.equal(server.calls.length, 1);
+  assert.deepEqual(server.calls.map((c) => c.action), ['merge', 'refresh']);
 });
 
-test('a redirected merge takes the lock on the story it is redirected to', async () => {
-  // B is already in A. While a slow task holds A, the job B+C is redirected to A+C and must wait for it.
-  const db = stories({ 1: 1, 2: 1, 3: 1 });
-  db[2].mergedInto = 1;
-  const server = fakeServer(db, { delayMs: 5 });
-  const lock = createStoryLock();
-  let holderDone = false;
-  let releaseHolder;
-  const holder = lock([1], () => new Promise((resolve) => { releaseHolder = () => { holderDone = true; resolve(); }; }));
-  const job = runMergeJobs([{ key: 'bc', survivorId: 2, loserId: 3 }], { invokeMerge: server.invokeMerge, runExclusive: lock, followMergedKeeper: true });
-  await tick(30);
-  assert.deepEqual(server.calls.map((c) => [c.survivor_id, c.loser_id]), [[2, 3]], 'the redirected attempt waits for #1');
-  releaseHolder();
-  await holder;
-  const [row] = await job;
-  assert.ok(holderDone);
-  assert.equal(row.kind, 'merged');
-  assert.equal(db[3].mergedInto, 1);
-});
-
-test('a batch (via set) sends one Tracker refresh at the end, and none when nothing merged', async () => {
+test('a batch (via set) sends one Tracker refresh at the end; a single merge (no via) leaves it to the server', async () => {
   const db = stories({ 1: 1, 2: 1, 3: 1 });
   const server = fakeServer(db);
   await runMergeJobs(
@@ -175,12 +191,12 @@ test('a batch (via set) sends one Tracker refresh at the end, and none when noth
     { invokeMerge: server.invokeMerge, via: 'judge_bulk' },
   );
   assert.deepEqual(server.calls.map((c) => [c.action, c.via]), [['merge', 'judge_bulk'], ['merge', 'judge_bulk'], ['refresh', undefined]]);
-  const again = fakeServer(db);
-  await runMergeJobs([{ key: 2, survivorId: 1, loserId: 2 }], { invokeMerge: again.invokeMerge, via: 'stories_combine' });
-  assert.deepEqual(again.calls.map((c) => c.action), ['merge'], 'already merged: no refresh');
   const single = fakeServer(stories({ 1: 1, 2: 1 }));
   await runMergeJobs([{ key: 2, survivorId: 1, loserId: 2 }], { invokeMerge: single.invokeMerge });
   assert.deepEqual(single.calls.map((c) => c.action), ['merge'], 'no via: the server refreshed after the merge itself');
+  const none = fakeServer(stories({}));
+  await runMergeJobs([], { invokeMerge: none.invokeMerge, via: 'judge_bulk' });
+  assert.deepEqual(none.calls, [], 'no merge sent: no refresh');
 });
 
 // ---- the per-story lock (a row click while a batch runs) ----
@@ -189,7 +205,7 @@ test('lock: a row click on B+C while the batch runs A+B waits for it; unrelated 
   const server = fakeServer(db, { delayMs: 15 });
   const lock = createStoryLock();
   const started = [];
-  const opts = { invokeMerge: server.invokeMerge, runExclusive: lock, followMergedKeeper: true, onStart: (job) => started.push(job.key) };
+  const opts = { invokeMerge: server.invokeMerge, runExclusive: lock, onStart: (job) => started.push(job.key) };
   const batch = runMergeJobs([{ key: 'ab', survivorId: 1, loserId: 2 }], opts);
   const click = runMergeJobs([{ key: 'bc', survivorId: 2, loserId: 3 }], opts);
   const other = runMergeJobs([{ key: 'xy', survivorId: 7, loserId: 8 }], opts);
@@ -197,8 +213,7 @@ test('lock: a row click on B+C while the batch runs A+B waits for it; unrelated 
   assert.deepEqual(started.sort(), ['ab', 'xy'], 'B+C waits; the unrelated pair does not');
   const [[ab], [bc], [xy]] = await Promise.all([batch, click, other]);
   assert.equal(server.overlap(), null);
-  assert.deepEqual([ab.kind, bc.kind, xy.kind], ['merged', 'merged', 'merged']);
-  assert.equal(db[3].mergedInto, 1);
+  assert.deepEqual([ab.kind, bc.kind, xy.kind], ['merged', 'not_run', 'merged'], 'B+C ran after A+B, so B was already in A');
 });
 
 test('lock: a task that throws does not block the next one on the same story', async () => {
@@ -210,30 +225,33 @@ test('lock: a task that throws does not block the next one on the same story', a
 // ---- the confirm list ----
 const preview = (id, extra = {}) => ({ id, primary_headline: `Story ${id}`, article_count: 1, merged_into_story_id: null, front: null, ...extra });
 
-test('plan: chained pairs show where each story ends up and how many articles move', () => {
+test('plan: chained pairs say which pair will write nothing, and how many articles move', () => {
   const byId = { 1: preview(1, { article_count: 4 }), 2: preview(2, { article_count: 2 }), 3: preview(3, { article_count: 3 }) };
   const plan = buildPairPlan([{ key: 'ab', survivorId: 1, loserId: 2 }, { key: 'bc', survivorId: 2, loserId: 3 }], byId);
-  assert.deepEqual(plan.map((p) => [p.kind, p.target, p.articles]), [['merge', 1, 2], ['merge', 1, 3]]);
-  assert.match(plan[1].notes[0], /#2 will already be part of #1, so #3 goes into #1/);
-  // Reverse order: C joins B first, then B (with C's articles) joins A.
+  assert.deepEqual(plan.map((p) => [p.kind, p.articles]), [['merge', 2], ['nothing', 0]]);
+  assert.match(plan[1].notes[0], /If the pairs above go through, #2 will be part of #1 by then, so nothing is written for this pair\. Tick #1 and #3 together/);
+  // Reverse order: C joins B first, then B (with C's articles) joins A. Both pairs write.
   const reversed = buildPairPlan([{ key: 'bc', survivorId: 2, loserId: 3 }, { key: 'ab', survivorId: 1, loserId: 2 }], byId);
-  assert.deepEqual(reversed.map((p) => p.articles), [3, 5]);
+  assert.deepEqual(reversed.map((p) => [p.kind, p.articles]), [['merge', 3], ['merge', 5]]);
 });
 
-test('plan: already-merged stories, duplicates and missing stories are flagged, not counted', () => {
+test('plan: already-merged stories and missing stories are flagged, not counted, and never redirected', () => {
   const byId = { 1: preview(1), 2: preview(2, { merged_into_story_id: 1 }), 3: preview(3), 5: preview(5, { merged_into_story_id: 9 }) };
   const plan = buildPairPlan([
-    { key: 'a', survivorId: 1, loserId: 2 }, // already part of #1
-    { key: 'b', survivorId: 3, loserId: 2 }, // #2 already sits in #1
-    { key: 'c', survivorId: 5, loserId: 3 }, // #5 is already merged into #9: #3 goes there
+    { key: 'a', survivorId: 1, loserId: 2 }, // #2 is already in #1
+    { key: 'b', survivorId: 3, loserId: 2 }, // #2 is already in #1
+    { key: 'c', survivorId: 5, loserId: 3 }, // #5 is already in #9: nothing, and #3 does NOT go to #9
     { key: 'd', survivorId: 1, loserId: 4 }, // #4 not found
   ], byId);
-  assert.deepEqual(plan.map((p) => p.kind), ['nothing', 'nothing', 'merge', 'missing']);
-  assert.match(plan[0].notes[0], /already part of #1/);
-  assert.match(plan[1].notes[0], /already merged into #1, nothing to do/);
-  assert.equal(plan[2].target, 9);
-  assert.match(plan[2].notes[0], /#5 will already be part of #9, so #3 goes into #9/);
+  assert.deepEqual(plan.map((p) => p.kind), ['nothing', 'nothing', 'nothing', 'missing']);
+  assert.match(plan[0].notes[0], /#2 is already part of #1, so nothing is written/);
+  assert.doesNotMatch(plan[0].notes[0], /Tick/, 'no tip when the absorbed story is the one already merged');
+  assert.match(plan[2].notes[0], /#5 is already part of #9, so nothing is written for this pair\. Tick #9 and #3 together/);
+  // The tip follows a chain to the live story: #6 -> #9 -> #10 suggests #10, never the merged-away #9.
+  const chain = buildPairPlan([{ key: 'e', survivorId: 6, loserId: 3 }], { 3: preview(3), 6: preview(6, { merged_into_story_id: 9 }), 9: preview(9, { merged_into_story_id: 10 }) });
+  assert.match(chain[0].notes[0], /#6 is already part of #10.*Tick #10 and #3 together/);
   assert.match(plan[3].notes[0], /#4 not found/);
+  assert.ok(plan.every((p) => !('target' in p)));
 });
 
 test('plan: a story on a front the kept story is not on gets a warning', () => {
@@ -253,7 +271,7 @@ test('Judge tab: rows have tick boxes and a "Merge selected" bar, merges go thro
   assert.match(judgeTab, /type="checkbox" checked=\{selected\.has\(row\.id\)\}/);
   assert.match(judgeTab, /Merge selected \(\{selected\.size\}\)/);
   assert.match(judgeTab, /className="combine-bar"/, 'sticky bar, reachable at phone width');
-  assert.match(judgeTab, /runMergeJobs\(todo, \{[\s\S]*?via: 'judge_bulk',[\s\S]*?runExclusive: judgeStoryLock,[\s\S]*?followMergedKeeper: true/);
+  assert.match(judgeTab, /runMergeJobs\(todo, \{[\s\S]*?via: 'judge_bulk',[\s\S]*?runExclusive: judgeStoryLock,/);
   assert.match(adminHtml, /\n {8}const judgeStoryLock = createStoryLock\(\);/, 'one lock for the page, not per mount');
 });
 
@@ -263,7 +281,7 @@ test('every admin-judge-merge write takes the page-wide lock: Manual Merge card,
   assert.match(callJudgeMerge, /action === 'preview' \? call\(\) : judgeStoryLock\(\[survivorId, loserId\], call\)/);
   const combine = adminHtml.match(/function CombineStoriesModal[\s\S]*?\n {8}}\n/)[0];
   assert.match(combine, /via: 'stories_combine', runExclusive: judgeStoryLock/);
-  assert.doesNotMatch(combine, /followMergedKeeper/, 'Combine never redirects to a story the user did not pick');
+  assert.doesNotMatch(adminHtml, /followMergedKeeper|mergeOneJob|so this went there/, 'no redirect code left: never write to a story the confirm did not show');
 });
 
 test('row work is page-wide (survives leaving and reopening the Judge tab), and a stuck call times out', () => {
@@ -271,7 +289,7 @@ test('row work is page-wide (survives leaving and reopening the Judge tab), and 
   assert.match(judgeTab, /useState\(\(\) => judgeRowWork\.status\)/);
   assert.match(judgeTab, /judgeRowWork\.listeners\.add\(setRowStatus\)/);
   assert.doesNotMatch(judgeTab, /inFlightRef/);
-  assert.match(adminHtml, /async function invokeAdminJudgeMerge[\s\S]*?No reply after 90 seconds[\s\S]*?Promise\.race\(\[/);
+  assert.match(adminHtml, /async function invokeAdminJudgeMerge[\s\S]*?new Error\('No reply after 90 seconds'\), \{ noReply: true \}[\s\S]*?Promise\.race\(\[/);
   assert.match(judgeTab, /onClick=\{\(\) => setConfirmRows\(\[row\]\)\}/, "a row's merge… uses the same confirm");
 });
 

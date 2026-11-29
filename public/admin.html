@@ -1850,72 +1850,92 @@
                 text: `Failed: ${mergeReasonText(result.reason)}${result.survivor_points_to ? ` (#${result.survivor_points_to})` : ''}`
             };
         }
-        const MERGE_RESULT_COLOR = { merged: '#4ade80', already: '#94a3b8', skipped: '#94a3b8', failed: '#f87171' };
+        // Result kinds: merged | already (the pair is one story already) | failed | unknown (no reply) |
+        // not_run (nothing was written: the kept story was already merged away, or an earlier merge in the batch
+        // got no reply) | skipped (Combine's plan left the story out). failed, unknown and not_run can be retried.
+        const MERGE_RESULT_COLOR = { merged: '#4ade80', already: '#94a3b8', skipped: '#94a3b8', not_run: '#fbbf24', failed: '#f87171', unknown: '#fbbf24' };
+        const MERGE_RETRY_KINDS = ['failed', 'unknown', 'not_run'];
 
         // ADO-656: the merge runner shared by the Stories tab Combine and the Judge tab "Merge selected".
         // One audited admin-judge-merge 'merge' call per job, strictly one after another, so pairs that share
         // a story never race. A failure never stops the rest. jobs: [{ key, survivorId, loserId }].
         // via ('stories_combine' | 'judge_bulk') tells admin-judge-merge which screen asked and makes it skip its
-        // per-merge Tracker refresh; the runner sends one 'refresh' after the batch instead.
-        // runExclusive(storyIds, task) holds back anything else touching the same stories while one merge
-        // attempt runs (see createStoryLock); the default just runs the task.
-        // followMergedKeeper: see mergeOneJob. The Judge tab turns it on; Combine reports a merged keeper as failed.
-        async function runMergeJobs(jobs, opts) {
-            const { invokeMerge, via, onResult } = opts;
+        // per-merge Tracker refresh; the runner sends one 'refresh' after the batch instead, whenever it sent
+        // any merge (a merge with no reply may still have landed).
+        // runExclusive(storyIds, task) holds back anything else touching the same stories while a merge runs
+        // (see createStoryLock); the default just runs the task.
+        // A merge with no reply has an unknown result: its stories stay locked until the batch ends (the lock task
+        // itself waits, so nothing queued behind it can slip in first), and later pairs in the batch that touch
+        // them are not run. After the batch, nothing more can be known without polling: the row says to reload.
+        async function runMergeJobs(jobs, { invokeMerge, via, runExclusive = (ids, task) => task(), onStart, onResult }) {
             const results = [];
-            for (const job of jobs) {
-                const row = await mergeOneJob(job, opts);
-                results.push(row);
-                onResult?.(row);
+            const unsure = new Set(); // stories whose merge got no reply
+            let releaseUnsure;
+            const batchDone = new Promise(resolve => { releaseUnsure = resolve; });
+            let sentMerge = false;
+            try {
+                for (const job of jobs) {
+                    const { key, survivorId, loserId } = job;
+                    const blocked = [survivorId, loserId].find(id => unsure.has(id));
+                    let row;
+                    if (blocked != null) {
+                        row = { id: loserId, kind: 'not_run', text: `Not run: an earlier merge of #${blocked} in this batch got no reply. Reload to check, then try again.` };
+                    } else {
+                        // The row comes back as soon as the merge answers; the lock is released later for 'unknown'.
+                        row = await new Promise((resolve, reject) => {
+                            runExclusive([survivorId, loserId], async () => {
+                                onStart?.(job);
+                                sentMerge = true;
+                                const result = await mergeOnce(job, invokeMerge, via);
+                                if (result.kind === 'unknown') {
+                                    unsure.add(survivorId);
+                                    unsure.add(loserId);
+                                }
+                                resolve(result);
+                                if (result.kind === 'unknown') await batchDone;
+                            }).catch(reject);
+                        });
+                    }
+                    row = { ...row, key, survivorId, loserId };
+                    results.push(row);
+                    onResult?.(row);
+                }
+            } finally {
+                releaseUnsure();
             }
-            if (via && results.some(r => r.kind === 'merged')) {
+            if (via && sentMerge) {
                 try { await invokeMerge({ action: 'refresh' }); } catch (_) { /* the next pipeline run refreshes anyway */ }
             }
             return results;
         }
 
-        // One merge job. With followMergedKeeper, if the story to keep was itself merged away (an earlier pair,
-        // A+B then B+C), the server's survivor_is_merged reply is followed to the story it went into and the merge
-        // retried there, so a chain of pairs ends as one story. Each attempt takes the lock on the two stories it
-        // actually touches. A reply lost to a timeout is re-checked before it is called a failure.
-        async function mergeOneJob({ key, survivorId, loserId }, { invokeMerge, via, runExclusive = (ids, task) => task(), onStart, followMergedKeeper = false }) {
-            let target = survivorId;
-            let started = false;
-            const tried = new Set([survivorId]); // stops a (corrupt) loop of tombstones pointing at each other
-            const finish = (row) => ({
-                ...row,
-                text: target === survivorId ? row.text : `#${survivorId} was already merged into #${target}, so this went there: ${row.text}`,
-                key, survivorId: target, loserId
-            });
-            const attempt = async () => {
-                if (!started) { started = true; onStart?.({ key, survivorId, loserId }); }
+        // One merge call -> a result row. Never writes to any story but the two in the pair: if the story to keep
+        // was already merged away (A+B, then B+C), the pair reports "already merged into #X", nothing is written,
+        // and the row stays retryable (not_run), since its absorbed story is still separate.
+        // A request error is re-checked before it is called a failure; a call with no reply at all is "unknown".
+        async function mergeOnce({ survivorId, loserId }, invokeMerge, via) {
+            let reply;
+            try {
+                reply = await invokeMerge({ action: 'merge', survivor_id: survivorId, loser_id: loserId, ...(via ? { via } : {}) });
+            } catch (err) {
                 try {
-                    return { reply: await invokeMerge({ action: 'merge', survivor_id: target, loser_id: loserId, ...(via ? { via } : {}) }) };
-                } catch (err) {
-                    try {
-                        const check = await invokeMerge({ action: 'preview', survivor_id: target, loser_id: loserId });
-                        if (check?.loser?.merged_into_story_id === target) {
-                            return { row: { id: loserId, kind: 'merged', text: 'Merged (the reply was lost, but the story is now part of the keeper)' } };
-                        }
-                    } catch (_) { /* keep the original failure */ }
-                    return { row: classifyMergeResult(loserId, null, err.message) };
+                    const check = await invokeMerge({ action: 'preview', survivor_id: survivorId, loser_id: loserId });
+                    if (check?.loser?.merged_into_story_id === survivorId) {
+                        return { id: loserId, kind: 'merged', text: 'Merged (the reply was lost, but the story is now part of the keeper)' };
+                    }
+                } catch (_) { /* keep the original error */ }
+                if (err?.noReply) {
+                    return { id: loserId, kind: 'unknown', text: `${err.message}, so the result is unknown (the merge may still finish). Reload to check.` };
                 }
-            };
-            for (;;) {
-                const { reply, row } = await runExclusive([target, loserId], attempt);
-                if (row) return finish(row);
-                const next = reply && reply.ok === false && reply.reason === 'survivor_is_merged' ? reply.survivor_points_to : null;
-                if (next != null && next === loserId) {
-                    // The story to keep already sits inside the one to absorb: the pair is one story already.
-                    return finish({ id: loserId, kind: 'already', text: `Already merged: #${target} is part of #${loserId} — nothing to do` });
-                }
-                if (followMergedKeeper && next && !tried.has(next)) {
-                    tried.add(next);
-                    target = next;
-                    continue;
-                }
-                return finish(classifyMergeResult(loserId, reply));
+                return classifyMergeResult(loserId, null, err.message);
             }
+            if (reply?.ok === false && reply.reason === 'survivor_is_merged' && reply.survivor_points_to) {
+                const into = reply.survivor_points_to;
+                return into === loserId
+                    ? { id: loserId, kind: 'already', text: `Already merged: #${survivorId} is part of #${loserId} — nothing to do` }
+                    : { id: loserId, kind: 'not_run', text: `#${survivorId} was already merged into #${into}, so nothing was written` };
+            }
+            return classifyMergeResult(loserId, reply);
         }
 
         // ADO-656: per-story lock for the Judge tab. lock(storyIds, task) runs task once every earlier task that
@@ -1935,7 +1955,8 @@
         // ADO-656: what the Judge tab's "Merge selected" confirm list shows, assuming each pair goes through.
         // pairs: [{ key, survivorId, loserId }] in run order; storiesById: fresh preview data
         // ({ id, primary_headline, article_count, merged_into_story_id, front }, missing ids absent).
-        // Each item: { ...pair, target, articles, kind: 'merge' | 'nothing' | 'missing', notes: [] }.
+        // Each item: { ...pair, articles, kind: 'merge' | 'nothing' | 'missing', notes: [] }. A pair whose story is
+        // already merged away (now, or by a pair above it) writes nothing, the same as the runner does.
         function buildPairPlan(pairs, storiesById) {
             const into = new Map();   // story id -> story it is (or by then will be) merged into
             const counts = new Map(); // story id -> article count once the earlier pairs have run
@@ -1943,7 +1964,7 @@
                 if (s.merged_into_story_id != null) into.set(s.id, s.merged_into_story_id);
                 counts.set(s.id, s.article_count ?? 0);
             }
-            const follow = (id) => {
+            const followMerges = (id) => { // to the live story at the end of a chain (seen guards a corrupt loop)
                 const seen = new Set();
                 while (into.has(id) && !seen.has(id)) { seen.add(id); id = into.get(id); }
                 return id;
@@ -1952,40 +1973,41 @@
                 const { survivorId, loserId } = pair;
                 const missing = [survivorId, loserId].filter(id => !storiesById[id]);
                 if (missing.length) {
-                    return { ...pair, target: survivorId, articles: 0, kind: 'missing', notes: [`#${missing.join(' and #')} not found, so this pair will fail`] };
+                    return { ...pair, articles: 0, kind: 'missing', notes: [`#${missing.join(' and #')} not found, so this pair will fail`] };
                 }
-                const target = follow(survivorId);
-                const loserNow = follow(loserId);
-                if (loserNow === target) {
-                    return { ...pair, target, articles: 0, kind: 'nothing', notes: [`#${loserId} is already part of #${target}, nothing to do`] };
-                }
-                if (loserNow !== loserId) {
-                    return { ...pair, target, articles: 0, kind: 'nothing', notes: [`#${loserId} is already merged into #${loserNow}, nothing to do`] };
+                const gone = [loserId, survivorId].find(id => into.has(id));
+                if (gone != null) {
+                    // An earlier pair that fails leaves the story live, and this pair then runs: say "if".
+                    const live = followMerges(gone);
+                    const tip = gone === survivorId && live !== loserId ? ` Tick #${live} and #${loserId} together if they belong in one story.` : '';
+                    const why = storiesById[gone].merged_into_story_id != null
+                        ? `#${gone} is already part of #${live}, so nothing is written for this pair.`
+                        : `If the pairs above go through, #${gone} will be part of #${live} by then, so nothing is written for this pair.`;
+                    return { ...pair, articles: 0, kind: 'nothing', notes: [why + tip] };
                 }
                 const notes = [];
-                if (target !== survivorId) notes.push(`#${survivorId} will already be part of #${target}, so #${loserId} goes into #${target}`);
                 const loser = storiesById[loserId];
-                const kept = storiesById[target];
-                if (loser.front && (!kept?.front || kept.front.event_id !== loser.front.event_id)) {
+                const kept = storiesById[survivorId];
+                if (loser.front && (!kept.front || kept.front.event_id !== loser.front.event_id)) {
                     notes.push(`#${loserId} is on the front "${loser.front.name}"; merging does not move front membership.`);
                 }
                 const articles = counts.get(loserId) ?? 0;
-                counts.set(target, (counts.get(target) ?? 0) + articles);
+                counts.set(survivorId, (counts.get(survivorId) ?? 0) + articles);
                 counts.set(loserId, 0);
-                into.set(loserId, target);
-                return { ...pair, target, articles, kind: 'merge', notes };
+                into.set(loserId, survivorId);
+                return { ...pair, articles, kind: 'merge', notes };
             });
         }
         // bulkCombine:end
 
         // One admin-judge-merge call, with the server's error detail when it sends one. Shared by the
         // Stories tab Combine and the Judge tab.
-        // A call that never answers becomes an error after 90 seconds, so a stuck request can't hold the
-        // Judge tab's story lock (and every row queued behind it) forever.
+        // A call that never answers becomes an error after 90 seconds (marked noReply: the server may still finish
+        // it), so a stuck request can't hold the Judge tab's story lock (and every row queued behind it) forever.
         async function invokeAdminJudgeMerge(supabase, password, body) {
             let timer;
             const noReply = new Promise((_, reject) => {
-                timer = setTimeout(() => reject(new Error('No reply after 90 seconds')), 90000);
+                timer = setTimeout(() => reject(Object.assign(new Error('No reply after 90 seconds'), { noReply: true })), 90000);
             });
             const { data, error: fnError } = await Promise.race([
                 supabase.functions.invoke('admin-judge-merge', { headers: { 'x-admin-password': password }, body }),
@@ -2114,6 +2136,7 @@
             const fmtWhen = (iso) => iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '-';
             const counts = (results || []).reduce((c, r) => { c[r.kind] = (c[r.kind] || 0) + 1; return c; }, {});
             const doneCount = (results || []).filter(r => r.kind !== 'skipped').length;
+            const notDone = MERGE_RETRY_KINDS.reduce((n, k) => n + (counts[k] || 0), 0); // failed, no reply or not run
 
             return (
                 <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}>
@@ -2195,7 +2218,7 @@
                                     <div className="combine-hint">
                                         {running
                                             ? `Combining into #${plan.keeper.id}... ${doneCount} of ${plan.toMerge.length} done.`
-                                            : `Finished: ${counts.merged || 0} merged, ${(counts.already || 0) + (counts.skipped || 0)} already merged or skipped, ${counts.failed || 0} failed.`}
+                                            : `Finished: ${counts.merged || 0} merged, ${(counts.already || 0) + (counts.skipped || 0)} already merged or skipped, ${notDone} not done${counts.unknown ? ` (${counts.unknown} with no reply: reload to check)` : ''}.`}
                                     </div>
                                     <div className="combine-list">
                                         {results.map(r => (
@@ -2207,8 +2230,8 @@
                                             </div>
                                         ))}
                                     </div>
-                                    {done && counts.failed > 0 && (
-                                        <div className="combine-hint">The failed stories and #{plan.keeper.id} stay ticked, so you can try again.</div>
+                                    {done && notDone > 0 && (
+                                        <div className="combine-hint">The stories not done and #{plan.keeper.id} stay ticked, so you can try again.</div>
                                     )}
                                 </>
                             )}
@@ -2289,11 +2312,12 @@
             };
 
             // After the batch: reload the list and Home's Judge count (same refresh the Judge tab does after
-            // a merge). Keep the keeper + failed stories ticked so a retry is one click; clear the rest.
+            // a merge). Keep the keeper + the stories not done (failed, no reply, not run) ticked so a retry is one
+            // click; clear the rest.
             const handleCombineFinished = (keeperId, results) => {
                 fetchStories(false, null, null);
                 onReviewChanged?.();
-                const failedIds = results.filter(r => r.kind === 'failed').map(r => r.id);
+                const failedIds = results.filter(r => MERGE_RETRY_KINDS.includes(r.kind)).map(r => r.id); // failed, no reply or not run
                 setSelected(prev => {
                     const next = new Map();
                     if (failedIds.length > 0) {
@@ -2303,7 +2327,7 @@
                 });
                 const merged = results.filter(r => r.kind === 'merged').length;
                 toast?.addToast(
-                    `Combine finished: ${merged} merged into #${keeperId}${failedIds.length ? `, ${failedIds.length} failed` : ''}`,
+                    `Combine finished: ${merged} merged into #${keeperId}${failedIds.length ? `, ${failedIds.length} not done` : ''}`,
                     failedIds.length ? 'error' : 'success'
                 );
             };
@@ -8164,7 +8188,7 @@
                                             <div key={p.key} className={`combine-row${p.kind === 'merge' ? '' : ' is-gone'}`} style={{ cursor: 'default' }}>
                                                 <div className="combine-row-text">
                                                     <div className="combine-row-headline">
-                                                        <strong style={{ color: '#4ade80' }}>Keep</strong> <span className="combine-id">#{p.target}</span> {headlineOf(p.target)}
+                                                        <strong style={{ color: '#4ade80' }}>Keep</strong> <span className="combine-id">#{p.survivorId}</span> {headlineOf(p.survivorId)}
                                                     </div>
                                                     <div className="combine-row-headline" style={{ marginTop: '4px' }}>
                                                         <strong style={{ color: '#f87171' }}>Absorb</strong> <span className="combine-id">#{p.loserId}</span> {headlineOf(p.loserId)}
@@ -8469,12 +8493,13 @@
 
             // A reload (↻, a filter, an unmerge) brings fresh rows: drop ticks on rows that are gone, so "Merge
             // selected" never includes a row you can't see, and drop finished results (the server's data is newer).
-            // Rows still queued or merging keep their status, and so do failures, until they are read and retried.
+            // Rows still queued or merging keep their status, and so do failed / not-run ones, until read and retried
+            // (a no-reply "unknown" is dropped: the reload is the check it asks for).
             useEffect(() => {
                 if (!data) return;
                 const ids = new Set((data.rows || []).map(r => r.id));
                 setSelected(prev => ([...prev].every(id => ids.has(id)) ? prev : new Set([...prev].filter(id => ids.has(id)))));
-                judgeRowWork.update(prev => Object.fromEntries(Object.entries(prev).filter(([, st]) => isLockedStatus(st) || st.kind === 'failed')));
+                judgeRowWork.update(prev => Object.fromEntries(Object.entries(prev).filter(([, st]) => isLockedStatus(st) || st.kind === 'failed' || st.kind === 'not_run')));
             }, [data]);
 
             const runPairs = async (pairs) => {
@@ -8487,7 +8512,6 @@
                         invokeMerge: (body) => invokeAdminJudgeMerge(supabase, password, body),
                         via: 'judge_bulk',
                         runExclusive: judgeStoryLock,
-                        followMergedKeeper: true, // A+B then B+C ends as one story (the confirm list says so)
                         onStart: (job) => setStatus(job.key, { kind: 'running', text: 'Merging…' }),
                         onResult: (r) => finishRow(r.key, { kind: r.kind, text: `#${r.loserId} into #${r.survivorId}: ${r.text}` })
                     });
