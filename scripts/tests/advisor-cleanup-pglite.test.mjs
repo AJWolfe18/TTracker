@@ -4,7 +4,7 @@
 // Skips (exit 0) when @electric-sql/pglite is missing (not a declared dependency).
 // Run: node scripts/tests/advisor-cleanup-pglite.test.mjs
 import assert from 'node:assert/strict';
-import { migration, pgliteOrSkip, testRunner } from './fixtures/pglite.mjs';
+import { as, migration, pgliteOrSkip, testRunner } from './fixtures/pglite.mjs';
 import { plan } from './fixtures/tracker-dataset.mjs';
 
 const out = (s) => process.stdout.write(`${s}\n`);
@@ -105,16 +105,6 @@ const build = async (prod) => {
 };
 const verifyRow = (results) => results.find((r) => r.fields[0]?.name === 'dropped_indexes_left')?.rows[0];
 const one = async (db, sql, params = []) => (await db.query(sql, params)).rows[0];
-
-// Run sql as a role with the JWT role claim auth.role() reads, then reset.
-async function as(db, role, sql) {
-  await db.exec(`set role ${role}; select set_config('request.jwt.claim.role', '${role}', false);`);
-  try {
-    return (await db.query(sql)).rows;
-  } finally {
-    await db.exec(`reset role; select set_config('request.jwt.claim.role', '', false);`);
-  }
-}
 
 // The advisor's multiple_permissive_policies condition: more than one permissive policy for one
 // role and one action (a policy TO public applies to every role).

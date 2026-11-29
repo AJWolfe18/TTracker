@@ -11,7 +11,7 @@ validateEnv({ requireAnonKey: true });
 // Environment variables are now REQUIRED (no fallbacks)
 export const SUPABASE_URL = process.env.SUPABASE_URL;
 export const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
-// Service role key for write operations (bypasses RLS)
+// Service role key (bypasses RLS)
 export const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || null;
 
 // Log which environment we're using (without exposing full credentials)
@@ -21,10 +21,9 @@ console.log(`📍 Using Supabase: ${SUPABASE_URL.substring(0, 30)}...`);
 export async function supabaseRequest(endpoint, method = 'GET', body = null, headers = {}) {
     const url = `${SUPABASE_URL}/rest/v1/${endpoint}`;
 
-    // Use SERVICE_ROLE_KEY for write operations if available, otherwise use ANON_KEY
-    const writeOperations = ['POST', 'PUT', 'PATCH', 'DELETE'];
-    const useServiceRole = SUPABASE_SERVICE_ROLE_KEY && writeOperations.includes(method);
-    const apiKey = useServiceRole ? SUPABASE_SERVICE_ROLE_KEY : SUPABASE_ANON_KEY;
+    // Service key for reads too, when set (ADO-652): anon only sees public EOs, so the EO
+    // tracker's "already saved?" check would miss unpublished ones and save them twice.
+    const apiKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
 
     const options = {
         method,

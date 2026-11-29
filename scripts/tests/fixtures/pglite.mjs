@@ -22,6 +22,16 @@ export async function pgliteOrSkip(testName) {
   }
 }
 
+/** Run sql as a database role, with the JWT role claim auth.role() reads, then reset. Returns the rows. */
+export async function as(db, role, sql) {
+  await db.exec(`set role ${role}; select set_config('request.jwt.claim.role', '${role}', false);`);
+  try {
+    return (await db.query(sql)).rows;
+  } finally {
+    await db.exec(`reset role; select set_config('request.jwt.claim.role', '', false);`);
+  }
+}
+
 /**
  * Named tests that print "ok"/"FAIL" as they go. The first failure throws, which stops the file.
  * @returns {{test: (name: string, fn: () => Promise<void>) => Promise<void>, passed: () => number}}
