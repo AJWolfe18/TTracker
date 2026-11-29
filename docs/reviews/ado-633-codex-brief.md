@@ -39,6 +39,10 @@ PROD has no `feed_compliance_rules` table. TEST has it (created by the old RSS v
 - PGlite test (8 tests): PROD copy gets TEST's columns, defaults and keys, a row per feed (inactive included), anon and authenticated lose Supabase-style default grants; TEST copy keeps its table, comment, both FKs and hand-set rows, and only gets the missing row; re-runs are no-ops; a later feed is picked up by a re-run; deleting a feed deletes its rule.
 - `npm run qa:smoke` passes.
 
+## Round 2 (after Codex round 1, November 29, 2026)
+
+Round 1 P2: `shape_ok` checked only the foreign key's target table and ON DELETE, so a key from `feed_id` to `feed_registry.alternate_id` passed. Fixed in one pass for every key property: the verify now reads both keys from `pg_constraint` with their columns resolved by name through `pg_attribute`. The primary key must be exactly `(feed_id)` and validated. There must be at least one foreign key, and EVERY foreign key must be `feed_id -> feed_registry(id)`, ON DELETE CASCADE, ON UPDATE NO ACTION, MATCH SIMPLE, not deferrable, validated (TEST's two keys both are, checked read-only). Columns were already compared in full (name, type, nullability, default, order, no extras). New PGlite cases, each expecting `shape_ok = false`: wrong referenced column, a wrong key next to the right ones, NOT VALID, ON DELETE RESTRICT, ON UPDATE CASCADE, no foreign key (14 tests). The verify still returns `shape_ok = true` read-only on TEST.
+
 ## Risks to probe
 
 1. Anything on PROD or TEST that would make the CREATE, REVOKE or INSERT fail or behave differently than the PGlite copies (roles, ownership, search_path, the SQL Editor's "Run with RLS" prompt).
