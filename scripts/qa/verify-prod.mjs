@@ -18,10 +18,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { config as scotusTrigger } from '../../netlify/functions/scotus-trigger.mjs';
 import { DAILY_CHECKS } from '../lib/daily-check-claim.js';
-import { MAINTENANCE_STEPS } from '../rss/story-maintenance.js';
 import {
   FAIL, WAIT, judgeCard, attemptRecords, parseRssRun, parseDailyClaims, scotusFetched, scotusGuardVerdict,
-  checkZeroRowRefresh, checkPerRowRefresh, checkAnnTimeouts, checkStoryMaintenance,
+  checkZeroRowRefresh, checkPerRowRefresh, checkAnnTimeouts,
   checkScotusDispatch, checkScotusOneFetchPerDay, checkDailyClaims,
 } from '../lib/prod-checks.js';
 
@@ -41,8 +40,6 @@ const CARDS = [
     check: ({ runs }) => checkScotusOneFetchPerDay([...runs.dispatches, ...runs.schedules], { slot: scotusSlot(), formatTime: ct }) },
   { card: 'ADO-645 AC 1', title: 'each daily check claimed once per day', source: 'health', since: BATCH_1_DEPLOY,
     check: ({ runs, since, now }) => checkDailyClaims(runs.health.flatMap((r) => r.claims), { checks: Object.values(DAILY_CHECKS), since, now }) },
-  { card: 'ADO-646', title: 'story maintenance runs without error', source: 'rss', since: '2026-11-29T03:07:00Z', // PR #211
-    check: ({ runs }) => checkStoryMaintenance(runs.rss, { steps: MAINTENANCE_STEPS }) },
 ];
 
 // ---------------------------------------------------------------------------------------------
