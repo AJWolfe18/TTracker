@@ -100,7 +100,15 @@ assert.ok(step4.includes('| `action_label` | text |') && step4.includes('| `acti
 for (let n = 1; n <= 12; n++) assert.ok(new RegExp(`^${n}\\. \\*\\*`, 'm').test(step4.slice(step4.indexOf('#### Action labels'))), `Step 4 carries action-label edge case ${n}`);
 assert.ok(step4.includes('whichever way it goes') && step4.includes('label_uncertain'), 'court-ruling rule and the unsure rule are present');
 assert.ok(step5.includes('`action_label` is exactly') && /not from how angry the headline sounds/.test(step5), 'Step 5 checks the label values and their basis');
-assert.ok(stories.includes('| Prompt version | claude-v1.1 |') && !/"claude-v1"|\\"claude-v1\\"/.test(stories), 'prompt_version is claude-v1.1 everywhere');
+assert.ok(stories.includes('| Prompt version | claude-v1.2 |') && !/\\?"claude-v1(\.1)?\\?"/.test(stories), 'prompt_version is claude-v1.2 everywhere it is written');
+// ADO-556 (Josh, November 29, 2026): judge the act, not whether it succeeded; a story about the check is a win
+assert.ok(step4.includes('Judge the act, not whether it succeeded') && /About the act being stopped[^\n]*win/.test(step4), 'Step 4 has the judge-the-act rule and its win exception');
+const ladder = stories.slice(stories.indexOf('### Alarm Level Calibration Ladder'), stories.indexOf('## 5. Failure Handling'));
+assert.ok(/comes out at 2 or 3, stop and re-examine/.test(ladder) && /court order binding the government is being defied/.test(ladder), 'the ladder guards against under-rating and names the level-5 defiance case');
+for (const [id, level] of [[19251, 4], [19605, 4], [19548, 1], [17373, 5]]) {
+  const example = stories.slice(stories.indexOf(`Story ${id} -`));
+  assert.ok(new RegExp(`Level ${level} \\(was \\d\\)`).test(example.slice(0, 400)) && example.includes(`"alarm_level": ${level},`), `gold example ${id} is level ${level}`);
+}
 const goldFixture = JSON.parse(read('./fixtures/action-label-gold.json')).stories;
 for (const id of [17240, 17216, 17248, 17233, 17231, 17246]) {
   const g = goldFixture.find((x) => x.id === id);
