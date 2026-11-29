@@ -5,6 +5,7 @@
   "main": "daily-tracker.js",
   "type": "module",
   "scripts": {
+    "pardons:preflight-148": "node scripts/qa/pardons-148-preflight.mjs",
     "qa:pardons-data-quality": "node scripts/tests/pardon-fields.test.mjs && node scripts/tests/pardons-data-quality-pglite.test.mjs",
     "qa:feed-compliance": "node scripts/tests/feed-compliance-rules-pglite.test.mjs",
     "qa:eo-anon-read": "node scripts/tests/eo-anon-read-pglite.test.mjs",
