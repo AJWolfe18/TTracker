@@ -33,6 +33,16 @@ export async function as(db, role, sql) {
 }
 
 /**
+ * Runs a whole migration file. Returns the NOTICE messages it raised and the first row of the
+ * result whose first column is `verifyColumn` (the migration's closing verify SELECT).
+ */
+export async function applyMigration(db, sql, verifyColumn) {
+  const notices = [];
+  const results = await db.exec(sql, { onNotice: (n) => notices.push(n.message) });
+  return { notices, verify: results.find((r) => r.fields[0]?.name === verifyColumn)?.rows[0] };
+}
+
+/**
  * Named tests that print "ok"/"FAIL" as they go. The first failure throws, which stops the file.
  * @returns {{test: (name: string, fn: () => Promise<void>) => Promise<void>, passed: () => number}}
  */
