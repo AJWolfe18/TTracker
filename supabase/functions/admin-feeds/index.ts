@@ -32,8 +32,9 @@
 // reset_failures sets failure_count = 0, which puts a quarantined feed back on the normal schedule
 // on the next RSS run (last_failed_at is kept as history).
 //
-// PROD has no feed_compliance_rules table (TEST does). The fetcher falls back to its 5,000-char
-// default there, so a failed rules read is reported as compliance_available=false, not an error.
+// feed_compliance_rules was missing on PROD until migration 147 (ADO-633). A database without it
+// is still reported as compliance_status='missing_table' (the fetcher falls back to its 5,000-char
+// default there), not as an error.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'

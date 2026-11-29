@@ -134,16 +134,19 @@ TrumpyTracker uses Supabase (PostgreSQL) with the RSS v2 story clustering archit
 
 ### `feed_compliance_rules`
 **Purpose:** Content limits for RSS feeds
+**Migration:** `147_feed_compliance_rules_table.sql` (ADO-633) creates it where it is missing (PROD) and gives every feed without a rule the standard one. TEST's table predates the migration history.
 
 | Column | Type | Description |
 |--------|------|-------------|
-| feed_id | BIGINT | FK to feed_registry.id |
-| source_name | TEXT | Source name |
-| allow_full_text | BOOLEAN | Allow full text (false = excerpt only) |
-| max_chars | INTEGER | Content char limit (default: 5000) |
+| feed_id | BIGINT | Primary key; FK to feed_registry.id, ON DELETE CASCADE |
+| source_name | TEXT | Display name only (joins use feed_id) |
+| allow_full_text | BOOLEAN NOT NULL | Allow full text (default false = excerpt only) |
+| max_chars | INTEGER NOT NULL | Content char limit. The column default is 1200, so always set 5000 explicitly |
 | notes | TEXT | Notes about rule |
 
-**IMPORTANT:** All RSS feeds MUST have a compliance rule configured. (Moved here from CLAUDE.md.)
+**Access:** service role only (RLS off, no anon or authenticated grants), like `feed_registry`. Readers: the RSS fetcher and the `admin-feeds` edge function.
+
+**IMPORTANT:** All RSS feeds MUST have a compliance rule configured, inactive ones included. (Moved here from CLAUDE.md.) The admin Feeds tab marks an active feed without one as "missing".
 
 **Current Standard:**
 - Content limit: 5000 chars (matches article scraping limit from TTRC-258/260)
@@ -167,7 +170,7 @@ VALUES (
 1. RSS fetcher queries `feed_compliance_rules` at fetch start
 2. Extracts content from RSS fields: `content:encoded` OR `description` OR `summary`
 3. Truncates to `max_chars` limit (5000) before database insert
-4. Falls back to 5000 if no rule exists
+4. Falls back to 5000 if the rule cannot be read (no row, or any read error)
 
 **Note:** Even with the 5K RSS limit, full articles are also scraped (TTRC-258/260) for better AI summaries.
 

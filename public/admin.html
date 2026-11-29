@@ -6483,7 +6483,7 @@
                                 <div style={{ background: '#422006', border: '1px solid #b45309', borderRadius: '6px', padding: '0.75rem 1rem', marginBottom: '1rem', fontSize: '0.9rem', color: '#fde68a', lineHeight: '1.5' }}>
                                     {data.compliance_status === 'error'
                                         ? <>Couldn't read the compliance rules just now, so the Rule column shows "—". Refresh to try again.</>
-                                        : <>This database has no <code>feed_compliance_rules</code> table, so every feed uses the fetcher's default 5,000-character excerpt cap. The Rule column shows "—" (ADO-633).</>}
+                                        : <>This database has no <code>feed_compliance_rules</code> table, so every feed uses the fetcher's default 5,000-character excerpt cap. The Rule column shows "—". Migration 147 creates the table (ADO-633).</>}
                                 </div>
                             )}
                             {missingRules > 0 && (

@@ -1,4 +1,6 @@
 -- One-time PROD fix (October 24, 2026): replace the dead Washington Post politics feed with NBC News Politics.
+-- HISTORY ONLY: migration 147 (ADO-633) later gave PROD the feed_compliance_rules table and NBC its rule,
+-- so the notes below about PROD having no table are out of date. Do not re-run this file or its rollback.
 -- Run on PROD only, in the SQL Editor. One guarded block: the WaPo UPDATE must hit exactly 1 row and the
 -- NBC INSERT must add exactly 1 row, or the whole block rolls back and changes nothing.
 -- A second run raises on the first statement (feed 5 is no longer active) and changes nothing.
