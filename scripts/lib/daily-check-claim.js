@@ -37,6 +37,24 @@ export const DAILY_CHECKS = Object.freeze({
   INGEST_HEALTH: 'ingest_health',   // scripts/monitoring/alert-ingest-health.js
   STORIES_REVIEW: 'stories_review', // scripts/monitoring/alert-needs-review.js --domain stories
 });
+// Weekly reminders share the table, keyed by the week's Monday (weekSlotDate). Kept apart from
+// DAILY_CHECKS because verify:prod expects every DAILY_CHECKS name once a day.
+export const WEEKLY_CHECKS = Object.freeze({
+  REVIEW_SCOTUS: 'review_scotus',   // scripts/monitoring/alert-needs-review.js --domain scotus
+  REVIEW_EO: 'review_eo',           //   ... --domain eo
+  REVIEW_PARDONS: 'review_pardons', //   ... --domain pardons
+});
+
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/** The week a weekly claim is for: the date of that week's Monday in Central time ("2026-11-30"). */
+export function weekSlotDate(now = Date.now()) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short',
+  }).formatToParts(new Date(now)).map((x) => [x.type, x.value]));
+  const monday = new Date(Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day) - WEEKDAYS.indexOf(p.weekday)));
+  return monday.toISOString().slice(0, 10);
+}
 
 /**
  * The day a claim is for: the UTC date of the 12:00 UTC boundary that ends the current digest slot
@@ -81,8 +99,7 @@ function rpcFailure(error) {
 // Claim today's run of a daily check (options: see runOncePerDay). run = false: another run did or is
 // doing it today, and the skip row is written. finish() never throws: a lost outcome only means the
 // claim waits for its 30-minute takeover.
-async function claimDailyCheck({ supabase, check, env = process.env, now = Date.now(), log, force = isForcedRun(env) }) {
-  const slotDate = claimSlotDate(now);
+async function claimDailyCheck({ supabase, check, env = process.env, now = Date.now(), log, force = isForcedRun(env), slotDate = claimSlotDate(now) }) {
   const runId = claimRunId(env, now);
   const tag = `[daily-claim] ${check} ${slotDate}`;
 
@@ -144,6 +161,19 @@ async function claimDailyCheck({ supabase, check, env = process.env, now = Date.
  * @returns {Promise<T|null>} the check's result, or null when another run already has today's claim
  */
 export async function runOncePerDay(claimOpts, runCheck, delivered) {
+  return runOnceFor(claimOpts, runCheck, delivered);
+}
+
+/**
+ * runOncePerDay for a weekly reminder: the first run of the week (Monday to Sunday, Central time)
+ * that gets here does it, so a skipped Monday run is caught up the next day, and a second run the
+ * same week skips. claimOpts.check is a WEEKLY_CHECKS name.
+ */
+export async function runOncePerWeek(claimOpts, runCheck, delivered) {
+  return runOnceFor({ ...claimOpts, slotDate: weekSlotDate(claimOpts.now) }, runCheck, delivered);
+}
+
+async function runOnceFor(claimOpts, runCheck, delivered) {
   const claim = await claimDailyCheck(claimOpts);
   if (!claim.run) return null;
   try {

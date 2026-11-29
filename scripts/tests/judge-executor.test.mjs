@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   SCHEMA, MERGE_CAP, RUN_ID_RE, validateVerdictFile, mergeDecision, buildLogRow, heartbeatRow,
-  deferredRationale, buildDigest, envFromSupabaseUrl, executeVerdicts, chooseSurvivor, makeClient,
+  deferredRationale, buildEscalationAlert, envFromSupabaseUrl, executeVerdicts, chooseSurvivor, makeClient,
 } from '../clustering/execute-judge-verdicts.js';
 import { parseInboxBranch, actionForExit, MAX_FILE_BYTES } from '../clustering/process-judge-inbox.js';
 
@@ -86,9 +86,9 @@ const doc = (verdicts, extra = {}) => ({ schema: SCHEMA, run_id: RUN, environmen
   assert.ok(deferredRationale('cap_reached', v).startsWith('deferred: run cap of 10 reached - '));
   assert.ok(deferredRationale('chained', v, 99).includes('story 99 already merged this run'));
   assert.equal(deferredRationale('dry_run', v), v.rationale);
-  assert.equal(buildDigest([], { runId: RUN, env: 'prod' }), null);
-  const d = buildDigest([pair(1, 2, 'uncertain')], { runId: RUN, env: 'prod' });
-  assert.ok(d.title.includes('1 uncertain'));
+  assert.equal(buildEscalationAlert([], { runId: RUN, env: 'prod' }), null);
+  const d = buildEscalationAlert([pair(1, 2, 'uncertain')], { runId: RUN, env: 'prod' });
+  assert.ok(d.title.includes('1 merge(s) failed twice'));
   assert.ok(d.description.includes('trumpytracker.com/admin.html') && d.description.includes('#1 vs #2'));
 }
 
@@ -149,7 +149,7 @@ const quiet = () => {};
   assert.deepEqual(c.calls.inserts[1].map((r) => [r.story_id_a, r.merged]), [[5, true]]);
   assert.deepEqual(c.calls.inserts[2].map((r) => r.verdict).sort(), ['keep', 'uncertain']);
   assert.equal(s.logged, 4);
-  assert.equal(s.digest_sent, true);
+  assert.equal(s.alert_sent, false, "the Judge's own uncertain verdict posts nothing (problems only)");
 }
 
 { // dry run: no RPC at all, every row merged=false dry_run=true
@@ -187,13 +187,13 @@ const quiet = () => {};
   assert.equal(r34.verdict, 'merge'); assert.ok(r34.rationale.startsWith('failed: survivor_is_merged - '));
   assert.equal(r56.verdict, 'uncertain'); assert.ok(r56.rationale.startsWith('escalated: merge failed twice (loser_not_found)'));
   assert.equal(r78.verdict, 'merge'); assert.ok(r78.rationale.startsWith('skipped: loser_already_merged - '));
-  assert.equal(s.digest_sent, true, 'escalated pair goes into the uncertain digest');
+  assert.equal(s.alert_sent, true, 'an escalated merge posts the alert');
 }
 
 { // transport failures are `transient:`, never `failed:`, and never escalate - even when the pair failed before (finding 2)
   const c = fakeClient({ rpcStatus: (k) => (k === '4->3' ? 503 : 200), mergeResults: { '6->5': 'not the merge_stories shape' }, failedBefore: () => true });
   const s = await executeVerdicts(doc([merge(3, 4), merge(5, 6)]), { client: c, env: 'prod', discord: async () => true, log: quiet });
-  assert.equal(s.transient, 2); assert.equal(s.failed, 0); assert.equal(s.escalated, 0); assert.equal(s.digest_sent, false);
+  assert.equal(s.transient, 2); assert.equal(s.failed, 0); assert.equal(s.escalated, 0); assert.equal(s.alert_sent, false);
   const rows = c.calls.inserts.flat();
   assert.ok(rows.find((r) => r.story_id_a === 3).rationale.startsWith('transient: http_503 - '));
   assert.ok(rows.find((r) => r.story_id_a === 5).rationale.startsWith('transient: unreadable_response - '));

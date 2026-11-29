@@ -24,7 +24,6 @@
 //   node scripts/fronts/front-agent-db.js assign <story_id> <front_slug> <confidence> "<rationale>"
 //   node scripts/fronts/front-agent-db.js decline <story_id> <confidence> <run_id> <uncertain true|false> "<rationale>"
 //   node scripts/fronts/front-agent-db.js refresh
-//   node scripts/fronts/front-agent-db.js notify "<message>"
 //   node scripts/fronts/front-agent-db.js heartbeat <run_id>
 //
 // `heartbeat` (ADO-624, migration 129) inserts one routine_heartbeats row (routine 'fronts') at
@@ -356,23 +355,6 @@ async function refresh() {
   return out({ ok: true, status: res.pending ? 'refreshed_partly' : 'refreshed', rows_changed: res.rows_changed, took_ms: res.took_ms, calls: res.calls });
 }
 
-async function notify([message]) {
-  const msg = text(message, 'message', 1900);
-  const hook = process.env.DISCORD_WEBHOOK_URL;
-  if (isDryRun() || !hook) return out({ ok: true, status: 'skipped' });
-  try {
-    const res = await fetch(hook, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: msg }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    return out({ ok: res.ok, status: res.ok ? 'posted' : `http_${res.status}` });
-  } catch (err) {
-    return out({ ok: false, status: 'error', error: String(err?.message || err).slice(0, 200) });
-  }
-}
-
 async function heartbeat([runId]) {
   const id = runIdArg(runId);
   env();
@@ -382,7 +364,8 @@ async function heartbeat([runId]) {
   return out({ ok: false, status: 'error', error: `HTTP ${r.status} ${r.text}`.slice(0, 300) });
 }
 
-const COMMANDS = { fronts, candidates, record, assign, decline, refresh, notify, heartbeat };
+// No `notify`: the fronts summary was good news, and Discord is for problems only (November 29, 2026).
+const COMMANDS = { fronts, candidates, record, assign, decline, refresh, heartbeat };
 const [verb, ...args] = process.argv.slice(2);
 if (!Object.hasOwn(COMMANDS, verb)) fail(2, `unknown command "${verb}"; expected one of ${Object.keys(COMMANDS).join(', ')}`);
 try {

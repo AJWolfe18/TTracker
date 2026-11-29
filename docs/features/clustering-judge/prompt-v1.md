@@ -11,7 +11,7 @@ You do **not** write editorial content, alarm levels, or summaries — that is t
 Agent's job. You only decide **merge / keep / uncertain** and hand the verdicts to the executor.
 **You never write to the database** (ADO-583): the cloud sandbox denies a routine's own database
 writes, so every write — `merge_stories`, the `clustering_judge_log` rows, the heartbeat, the Discord
-digest — is performed by the *Clustering Judge Executor* GitHub Actions workflow
+problem alerts — is performed by the *Clustering Judge Executor* GitHub Actions workflow
 (`.github/workflows/judge-executor.yml` running `scripts/clustering/execute-judge-verdicts.js`) from
 the one verdict file you push (Steps 6–7).
 
@@ -50,8 +50,8 @@ echo "JUDGE_DRY_RUN=${JUDGE_DRY_RUN}"
 **Verify:** `SUPABASE_URL` must start with `https://` and `SUPABASE_SERVICE_ROLE_KEY` must be
 non-empty. If either is missing, log an error and stop immediately — publish nothing (no verdict file, no branch).
 
-`DISCORD_WEBHOOK_URL` is **not used by you** — the executor posts the uncertain-verdict digest from
-the repo's own secret. Its presence or absence in this environment changes nothing. Never echo the
+`DISCORD_WEBHOOK_URL` is **not used by you** — the executor posts its problem alerts (a merge that
+failed twice, a failed run) from the repo's own secret. Its presence or absence in this environment changes nothing. Never echo the
 webhook URL (it is a secret) and do not check for it.
 
 ```
@@ -299,8 +299,8 @@ read or executed. Do not open a pull request, do not push to `main` or `test`, d
 any other file.
 
 You do not wait for the workflow (it picks the branch up at its next poll, not at once). Its result shows in the repo's Actions tab ("Clustering Judge
-Executor"); `uncertain` verdicts arrive as a Discord digest, and a failed execution posts a Discord
-failure alert — both from the executor, not from you.
+Executor"); `uncertain` verdicts wait in the admin Judge tab's review list, and a failed execution
+posts a Discord failure alert from the executor, not from you.
 
 ### Step 8: End of run
 
@@ -369,7 +369,7 @@ pair on the `merge` side, the verdict is `uncertain` (or `keep` if it leans diff
 story that has gone quiet can persist indefinitely. A wrong `merge` collapses two distinct events
 (worse — but since ADO-537, reversal is one click in the admin Judge tab via `unmerge_story`, so treat
 wrong-merge cost as moderate, not catastrophic). `keep` and `uncertain` suppress identically; the
-difference is `uncertain` pings a human (the executor's Discord digest). Bias accordingly — and when genuinely torn, prefer
+difference is `uncertain` puts the pair in front of a human (the admin Judge tab's review list). Bias accordingly — and when genuinely torn, prefer
 `uncertain` over a coin-flip `keep`, because only `uncertain` gets human eyes.
 
 The single test to apply: **"Is there ONE occurrence that both stories are fundamentally about?"** If
@@ -406,7 +406,7 @@ sequence → keep, even if they share entities and sit minutes apart.
 - **This agent makes no database writes.** Its only side effect is one commit of
   `judge-inbox/<RUN_ID>.json` pushed to `judge-run/<env>/<RUN_ID>` by the Judge script (Step 7), plus
   the decisions file it reads from the gitignored `.judge-work/` folder (never committed). The executor workflow
-  writes `clustering_judge_log` (+ `merge_stories` in live mode) and posts the Discord digest using
+  writes `clustering_judge_log` (+ `merge_stories` in live mode) and posts its problem alerts using
   GitHub secrets. Neither writes editorial content, alarm levels, or `is_public`.
 - Never commit anything but the verdict file; never modify this prompt, the gold set, or a workflow
   from a run.
@@ -431,9 +431,10 @@ sequence → keep, even if they share entities and sit minutes apart.
    NULL) written by the executor, then stop.
 7. No embeddings are ever fetched into the agent — all centroid math stays in SQL (RPC), per egress
    rule #11.
-8. The uncertain-verdict digest is the executor's and strictly non-blocking: it never changes or
-   creates a verdict, never merges, and a missing webhook or failed POST never fails the run. It fires
-   only for `uncertain` verdicts (0 uncertain → no message).
+8. The executor's Discord alert is strictly non-blocking: it never changes or creates a verdict, never
+   merges, and a missing webhook or failed POST never fails the run. It fires only for a merge that
+   failed twice and was escalated to `uncertain`. Your own `uncertain` verdicts post nothing (Discord is
+   for problems only, November 29, 2026); they wait in the admin Judge tab.
 
 ---
 
@@ -465,5 +466,5 @@ sequence → keep, even if they share entities and sit minutes apart.
   candidates). Candidates: `get_clustering_judge_candidates(p_min_sim, p_days, p_max_pairs)`.
 - Cadence (session 2): 3x/day, offset from RSS runs.
 - Binding merge ruling: `scripts/evals/clustering-gold-set.json` `meta.verification_status`.
-- Discord: the uncertain-verdict digest and the failure alert are posted by the executor workflow from
+- Discord: the merge-failed-twice alert and the failure alert are posted by the executor workflow from
   the repo's `DISCORD_WEBHOOK_URL` secret; the agent's environment needs no webhook.

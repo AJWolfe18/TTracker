@@ -7,15 +7,16 @@
  * DB unnoticed. This runs as the last step of each fetch workflow and posts
  * one Discord message per domain naming the flagged records and the reason.
  *
- * The rules below are decided (Josh, September 25, 2026). The full rationale lives in
- * docs/reference/discord-alerts.md - change both together.
+ * The rules below are decided (Josh, September 25, 2026; weekly-only since November 29, 2026). The
+ * full rationale lives in docs/reference/discord-alerts.md - change both together.
  * - Queue: every row that is STILL flagged, whatever its age. Nothing ages out unreviewed.
- * - Recent = enriched in the last ALERT_WINDOW_HOURS (default 168h = 7 days). Any recent flag makes
- *   the run post, so a late or skipped workflow run cannot lose one. Rows enriched in the last 26h
- *   are marked "new".
- * - Older flags alone post only on the weekly reminder day (Monday, Central time), so a backlog
- *   (36 published SCOTUS cases with low-confidence flags on September 25, 2026) reminds weekly
- *   instead of every run. Every message states how many older flags are still open.
+ * - Weekly only: the queue posts once a week (weeks run Monday to Sunday, Central time), from the
+ *   first run of the week that finds something flagged, normally Monday's. A weekly claim in
+ *   daily_check_claims (WEEKLY_CHECKS) makes a skipped Monday run catch up the next day and stops a
+ *   second run posting twice. A flagged write-up is already public and nothing is broken, and Discord
+ *   is for problems (Josh, November 29, 2026: "i only want alerts for issues"). Rows enriched in the last
+ *   ALERT_WINDOW_HOURS (default 168h = 7 days) are marked "new"; every message says how many
+ *   have waited longer.
  * - The message stops by itself once the records are reviewed in admin. Nothing flagged => no message.
  *
  * Stories (ADO-602) are different: the Stories agent flags its own log rows (stories_enrichment_log)
@@ -45,10 +46,9 @@ import 'dotenv/config';
 import { fileURLToPath } from 'node:url';
 import { postDiscord, COLORS } from '../lib/discord.js';
 import { isDailyCheckRun, dailySlot, dailyCheckSkipNote } from '../lib/daily-check-window.js';
-import { runOncePerDay, claimClient, DAILY_CHECKS } from '../lib/daily-check-claim.js';
+import { runOncePerDay, runOncePerWeek, claimClient, DAILY_CHECKS, WEEKLY_CHECKS } from '../lib/daily-check-claim.js';
 
-const DEFAULT_WINDOW_HOURS = 168;
-const NEW_HOURS = 26;
+const DEFAULT_WINDOW_HOURS = 168; // "new" = enriched within this window (one week, the reminder cadence)
 const QUERY_LIMIT = 50;
 // Stories digest: a slot is reported once and never again, so every flag in it must be fetched and named
 const DAILY_QUERY_LIMIT = 500;
@@ -66,7 +66,6 @@ export function storiesSlot(now = Date.now()) {
   const { start, end } = dailySlot(now);
   return { start: new Date(start.getTime() - STORIES_SLOT_LAG_MS), end: new Date(end.getTime() - STORIES_SLOT_LAG_MS) };
 }
-const REMINDER_WEEKDAY = 'Mon'; // weekly reminder day for older flags, Central time
 const ORIGINS = Object.freeze({ prod: 'https://trumpytracker.com', test: 'https://test--taupe-capybara-0ff2ed.netlify.app' });
 
 // Every query: still flagged, newest first, no age filter. The total comes from Content-Range.
@@ -78,6 +77,7 @@ export const DOMAINS = Object.freeze({
     name: (r) => r.case_name_short || r.case_name || `case ${r.id}`,
     reason: (r) => r.low_confidence_reason,
     adminTab: 'SCOTUS',
+    weeklyCheck: WEEKLY_CHECKS.REVIEW_SCOTUS,
   },
   eo: {
     label: 'Executive orders',
@@ -89,6 +89,7 @@ export const DOMAINS = Object.freeze({
     name: (r) => (r.order_number ? `EO ${r.order_number}` : `EO ${r.id}`) + (r.title ? `: ${String(r.title).slice(0, 60)}` : ''),
     reason: (r) => r.executive_orders_enrichment_log?.[0]?.notes || null,
     adminTab: 'Exec Orders',
+    weeklyCheck: WEEKLY_CHECKS.REVIEW_EO,
   },
   pardons: {
     label: 'Pardons',
@@ -97,6 +98,7 @@ export const DOMAINS = Object.freeze({
     name: (r) => r.recipient_name || `pardon ${r.id}`,
     reason: (r) => r.enrichment_meta?.review_reason || null,
     adminTab: 'Pardons',
+    weeklyCheck: WEEKLY_CHECKS.REVIEW_PARDONS,
   },
   stories: {
     label: 'Stories',
@@ -117,17 +119,12 @@ export const DOMAINS = Object.freeze({
   },
 });
 
-/** Is `now` the weekly reminder day in Central time? */
-export function isReminderDay(now = Date.now()) {
-  return new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', weekday: 'short' }).format(new Date(now)) === REMINDER_WEEKDAY;
-}
-
 const ageHours = (r, now) => (r.enriched_at ? (now - new Date(r.enriched_at).getTime()) / 3600000 : Infinity);
 
 /**
  * @param {object} [opts]
  * @param {number} [opts.total] - every still-flagged row (Content-Range); defaults to rows.length
- * @param {number} [opts.windowHours] - recent window, default 168
+ * @param {number} [opts.windowHours] - "new" window, default 168
  * @param {{start: Date, end: Date}} [opts.slot] - daily digests: the slot the rows were queried for
  */
 export function buildAlert(domainKey, rows, { origin = ORIGINS.prod, now = Date.now(), total = rows?.length ?? 0, windowHours = DEFAULT_WINDOW_HOURS, slot = null } = {}) {
@@ -177,23 +174,22 @@ export function buildAlert(domainKey, rows, { origin = ORIGINS.prod, now = Date.
       color: COLORS.warning,
     };
   }
-  const isNew = (r) => ageHours(r, now) <= NEW_HOURS;
+  const isNew = (r) => ageHours(r, now) <= windowHours;
   const newCount = rows.filter(isNew).length;
-  const recentCount = rows.filter((r) => ageHours(r, now) <= windowHours).length;
   // Rows come newest first, so the unfetched rows are older than the last fetched one. That makes
   // them all "older" only when the last fetched row is already outside the window; otherwise the
   // split is unknown and the line is left out rather than overstated (code review, September 25).
-  const lastIsOlder = rows.length > 0 && ageHours(rows[rows.length - 1], now) > windowHours;
-  const olderCount = total === rows.length || lastIsOlder ? total - recentCount : 0;
+  const lastIsOlder = rows.length > 0 && !isNew(rows[rows.length - 1]);
+  const olderCount = total === rows.length || lastIsOlder ? total - newCount : 0;
   const lines = rows.slice(0, 10).map((r) => line(r, isNew(r) ? 'NEW ' : ''));
   if (total > 10) lines.push(`… and ${total - 10} more`);
   const days = Math.round(windowHours / 24);
   const older = olderCount > 0
-    ? `\n${olderCount} of these ${olderCount === 1 ? 'has' : 'have'} been waiting more than ${days} day${days === 1 ? '' : 's'} (reminded every Monday until reviewed).`
+    ? `\n${olderCount} of these ${olderCount === 1 ? 'has' : 'have'} been waiting more than ${days} day${days === 1 ? '' : 's'}.`
     : '';
   return {
     title: `${d.label}: ${total} enrichment${total === 1 ? '' : 's'} waiting for review (${newCount} new)`,
-    description: `${lines.join('\n')}${older}\n\nReview in ${origin}/admin.html (${d.adminTab} tab). This reminder stops once they are reviewed.`,
+    description: `${lines.join('\n')}${older}\n\nReview in ${origin}/admin.html (${d.adminTab} tab). Weekly reminder; it stops once they are reviewed.`,
     color: COLORS.warning,
   };
 }
@@ -226,19 +222,24 @@ export async function runNeedsReviewAlert({ env = process.env, argv = process.ar
   const url = env.SUPABASE_URL || env.SUPABASE_TEST_URL;
   const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_TEST_SERVICE_KEY;
   if (!url || !key) throw new Error('SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set');
-  const check = () => checkDomain({ domainKey, url, key, env, fetchImpl, log, now });
-  if (!d.daily) return check();
+  const claimOpts = (check) => ({ supabase: supabase ?? claimClient({ url, key }), check, env, now, log });
+  // A message Discord did not accept is not delivered: leave the day (or week) open for a later run
+  const delivered = (r) => !r.due || r.posted;
+  if (!d.daily) {
+    // Weekly queue: the first run of the week with something flagged posts; a skipped Monday run is
+    // caught up by the next run, and a second run the same week skips (code review, November 29)
+    const remindOnce = (send) => runOncePerWeek(claimOpts(d.weeklyCheck), send, delivered);
+    return checkDomain({ domainKey, url, key, env, fetchImpl, log, now, remindOnce });
+  }
 
   // Once per day, whichever run gets here first (ADO-645): a second run for the same day stops here
-  const claimOpts = { supabase: supabase ?? claimClient({ url, key }), check: DAILY_CHECKS.STORIES_REVIEW, env, now, log };
-  const result = await runOncePerDay(claimOpts, check,
-    // A digest Discord did not accept is not delivered: leave the day open for a later run
-    (r) => !r.due || r.posted);
+  const result = await runOncePerDay(claimOpts(DAILY_CHECKS.STORIES_REVIEW),
+    () => checkDomain({ domainKey, url, key, env, fetchImpl, log, now }), delivered);
   return result ?? { flagged: 0, due: false, posted: false };
 }
 
-/** Query one domain's flags and post its alert when one is due. */
-async function checkDomain({ domainKey, url, key, env, fetchImpl, log, now }) {
+/** Query one domain's flags and post its alert when one is due (weekly queues: through remindOnce). */
+async function checkDomain({ domainKey, url, key, env, fetchImpl, log, now, remindOnce }) {
   const d = DOMAINS[domainKey];
   const hours = Number(env.ALERT_WINDOW_HOURS) > 0 ? Number(env.ALERT_WINDOW_HOURS) : DEFAULT_WINDOW_HOURS;
   const slot = (d.slot || dailySlot)(now);
@@ -258,21 +259,21 @@ async function checkDomain({ domainKey, url, key, env, fetchImpl, log, now }) {
     const posted = await postDiscord(buildAlert(domainKey, rows, { origin, now, total, slot }), { webhookUrl: env.DISCORD_WEBHOOK_URL, fetchImpl, envLabel });
     return { flagged: total, due: true, posted };
   }
-  const recent = rows.filter((r) => ageHours(r, now) <= hours).length;
-  const reminderDay = isReminderDay(now);
-  const due = recent > 0 || (total > 0 && reminderDay);
-  log(`[needs-review] ${domainKey}: ${total} still flagged (${recent} from the last ${hours}h, ${total - recent} older; weekly reminder day: ${reminderDay ? 'yes' : 'no'})`);
-  if (!due) return { flagged: total, due: false, posted: false };
-  const alert = buildAlert(domainKey, rows, { origin, now, total, windowHours: hours });
-  const posted = await postDiscord(alert, { webhookUrl: env.DISCORD_WEBHOOK_URL, fetchImpl, envLabel });
-  return { flagged: total, due: true, posted };
+  log(`[needs-review] ${domainKey}: ${total} still flagged`);
+  if (total === 0) return { flagged: 0, due: false, posted: false };
+  const send = async () => {
+    const alert = buildAlert(domainKey, rows, { origin, now, total, windowHours: hours });
+    return { flagged: total, due: true, posted: await postDiscord(alert, { webhookUrl: env.DISCORD_WEBHOOK_URL, fetchImpl, envLabel }) };
+  };
+  // null: this week's reminder already went out
+  return (await remindOnce(send)) ?? { flagged: total, due: false, posted: false };
 }
 
 /** CLI wrapper. Returns the exit code: 1 only when something needed saying and Discord could not be told. */
-export async function runCli({ env = process.env, argv = process.argv.slice(2), fetchImpl = globalThis.fetch, log = out, logError = console.error } = {}) {
+export async function runCli({ env = process.env, argv = process.argv.slice(2), fetchImpl = globalThis.fetch, log = out, logError = console.error, now = Date.now(), supabase = null } = {}) {
   const envLabel = env.ALERT_ENV === 'test' ? 'test' : 'prod';
   try {
-    const r = await runNeedsReviewAlert({ env, argv, fetchImpl, log });
+    const r = await runNeedsReviewAlert({ env, argv, fetchImpl, log, now, supabase });
     log(`[needs-review] done: flagged=${r.flagged} due=${r.due} posted=${r.posted}`);
     if (r.due && !r.posted) {
       logError(`[needs-review] ${r.flagged} flagged but the Discord alert was NOT delivered`);
