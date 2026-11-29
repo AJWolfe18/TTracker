@@ -60,6 +60,7 @@ docs/features/
   1. `Task(feature-dev:code-reviewer)` — pattern compliance, bugs, security
   2. `Agent(superpowers:code-reviewer)` — production readiness, architecture, requirements alignment
   - Fix Critical/Important findings before proceeding
+  - **Pattern over patches** (Josh, November 28, 2026): before fixing any review findings (simplify, code review, Codex), group them by root cause. When two or more share a cause, fix the cause once; patch only true one-offs. If a second review round finds issues in the same area, redesign that part. Report fixes as "N fixed by one pattern change, M one-off".
   - Skip only for: typo fixes, single-line changes, config tweaks
 
 ### ✅ End Every Session
@@ -259,7 +260,7 @@ docs/features/
   ```
   - `recordSkip()` never throws — safe to call before any skip
   - Add new pipelines/reasons to `skip-reasons.js` (not inline strings) so typos fail JS lookup, not DB
-  - Observability via admin dashboard → Skips tab
+  - Observability via admin dashboard → Failures tab (code name `skips`)
 
 ### Workflow
 - ❌ Say "needs ADO update" - DO IT immediately via `/ado` command
@@ -341,10 +342,13 @@ supabase functions deploy <function-name> --project-ref wnrjrywpcadwutfykflu
 ```
 
 ### Database Migrations
+Each file in `/migrations/` is applied by hand, TEST first, then PROD after Josh's go: the Supabase SQL Editor, or the Supabase CLI v3. A bare `supabase` here is an old v2 without `db query`, so call the npx-cache v3 binary by path (it loads `supabase/config.toml` since ADO-648):
 ```bash
-# Apply migrations in order from /migrations/
-node scripts/apply-migrations.js
+SB="$LOCALAPPDATA/npm-cache/_npx/b96a6bd565c470ce/node_modules/@supabase/cli-windows-x64/bin/supabase.exe"
+"$SB" db query --remote=<ref> --yes -f migrations/<NNN>_<name>.sql   # writes (hosted targets need --yes)
+"$SB" db query --remote=<ref> --read-only "SELECT ..."               # read-only checks
 ```
+Check that the last result matches the file's EXPECT line.
 
 ## Core Architecture
 
@@ -485,8 +489,7 @@ Insert into `feed_registry` (see `/docs/database/database-schema.md` for columns
 POST a `{"url": ...}` body to the `articles-manual` edge function with the anon key (see `supabase/functions/articles-manual/`).
 
 ### Trigger RSS Fetch (TEST Environment)
-**IMPORTANT:** Use the GitHub Actions workflow, NOT the legacy `rss-enqueue` endpoint.
-See: `docs/guides/triggering-rss-tracker-test.md` for full details.
+Use the GitHub Actions workflow. See `docs/guides/triggering-rss-tracker-test.md` for full details.
 
 ```bash
 # Correct method - triggers the inline RSS tracker workflow
@@ -497,9 +500,6 @@ gh run watch
 
 # Or view at: https://github.com/AJWolfe18/TTracker/actions/workflows/rss-tracker-test.yml
 ```
-
-**DO NOT USE** (legacy endpoints - creates orphaned jobs):
-- `curl .../rss-enqueue`
 
 ### Fetch SCOTUS Cases (CourtListener API)
 Use the `scotus-fetch` skill (`.claude/skills/scotus-fetch/SKILL.md`) — commands, dry-run/resume flags, and gotchas (`is_public` default, sync state, rate limits).
