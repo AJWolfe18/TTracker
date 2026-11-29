@@ -37,10 +37,11 @@ async function runStep(supabase, step, job, { budgetMs, now, log }) {
     const result = await drainBatches(supabase, job, { budgetMs, now });
     log(`[story-maintenance] ${step}: ${JSON.stringify(result)}`);
     if (result.pending) await skip(REASONS.MAINTENANCE_BEHIND, { step, ...result });
-    // Work a job had to leave because another transaction held it: rows_skipped,
-    // stories_skipped, or busy (another call holds the whole pass).
+    // Work a job had to leave for later: rows another transaction held (rows_skipped,
+    // stories_skipped), stories too big for a batched call (big_stories_skipped), or busy
+    // (another call holds the whole pass).
     const heldBack = Object.entries(result).some(([column, value]) => (column.endsWith('_skipped') && value > 0) || (column === 'busy' && value));
-    if (heldBack) await skip(REASONS.MAINTENANCE_ROWS_BUSY, { step, ...result });
+    if (heldBack) await skip(REASONS.MAINTENANCE_SKIPPED, { step, ...result });
     return { step, ...result };
   } catch (err) {
     log(`[story-maintenance] ${step} failed: ${err.message}`);

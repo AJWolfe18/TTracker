@@ -111,11 +111,11 @@ await test('a retirement pass sums its batches; the story it had to leave is rec
   assert.deepEqual(sb.calls[1].args, sb.calls[0].args, 'the function keeps its own place: same arguments every call');
   assert.deepEqual([r.retire.stories_cleared, r.retire.embeddings_cleared, r.retire.articles_stamped, r.retire.stories_skipped], [235, 350, 352, 1]);
   assert.equal(r.retire.pending, false);
-  assert.deepEqual(sb.skips.map((s) => [s.reason, s.entity_id, s.metadata.stories_skipped]), [[REASONS.MAINTENANCE_ROWS_BUSY, 'retire_embeddings', 1]],
+  assert.deepEqual(sb.skips.map((s) => [s.reason, s.entity_id, s.metadata.stories_skipped]), [[REASONS.MAINTENANCE_SKIPPED, 'retire_embeddings', 1]],
     'the story left for the next pass because a row was busy is recorded');
 });
 
-await test('busy (another call holds the pass) and skipped aging rows are recorded as maintenance_rows_busy', async () => {
+await test('busy (another call holds the pass) and skipped aging rows are recorded as maintenance_skipped', async () => {
   const sb = fakeSupabase({
     retire_old_article_embeddings: [{ data: [{ stories_cleared: 0, stories_skipped: 0, busy: true, took_ms: 1, more_pending: false }], error: null }],
     age_story_lifecycle_states: [{ data: [{ rows_changed: 4, rows_skipped: 2, took_ms: 5, more_pending: false }], error: null }],
@@ -123,8 +123,8 @@ await test('busy (another call holds the pass) and skipped aging rows are record
   const r = await runStoryMaintenance(sb, { endBy: SUNDAY + 60_000, now: () => SUNDAY });
   assert.equal(r.retire.busy, true, 'the boolean survives the drain');
   assert.deepEqual(sb.skips.map((s) => [s.reason, s.entity_id]), [
-    [REASONS.MAINTENANCE_ROWS_BUSY, 'retire_embeddings'],
-    [REASONS.MAINTENANCE_ROWS_BUSY, 'aging'],
+    [REASONS.MAINTENANCE_SKIPPED, 'retire_embeddings'],
+    [REASONS.MAINTENANCE_SKIPPED, 'aging'],
   ]);
   assert.equal(sb.skips[1].metadata.rows_skipped, 2);
 });

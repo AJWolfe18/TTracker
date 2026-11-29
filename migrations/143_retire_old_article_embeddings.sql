@@ -43,10 +43,13 @@
 --     never reach the last ones once the pass outgrows a run's time). When a pass
 --     ends, the next one starts 7 days later; until then a call returns at once
 --     (more_pending = false). p_force = true starts a new pass now.
---   - No long lock waits: the function runs with lock_timeout 500 ms, and each
---     story's write is its own sub-block. A story with a row another transaction
---     holds (a merge, an admin edit, an article attaching right now) is undone as
---     a whole and skipped (stories_skipped), done in the next pass. The cursor
+--   - No long lock waits: each story is its own sub-block. It first takes all the
+--     story's changeable rows at once with NOWAIT; any that another transaction
+--     holds (a merge, an admin edit) undoes and skips the whole story
+--     (stories_skipped), done in the next pass. lock_timeout 500 ms covers the
+--     rest (an article attaching right now). A story with over 1,000 rows to
+--     change is left for a hand-run with NULL limits (big_stories_skipped; PROD's
+--     largest has 160), so one story's write stays small. The cursor
 --     row is seeded here and taken with SKIP LOCKED: a second caller gets
 --     busy = true at once. So a lock can never push a call toward the ~8 s limit.
 --   - Per call: at most p_max_stories stories looked at, stopping after p_max_ms
@@ -116,6 +119,7 @@ RETURNS TABLE (
   embeddings_cleared INTEGER,  -- vectors set to NULL
   articles_stamped   INTEGER,  -- rows that got embedding_retired_at
   stories_skipped    INTEGER,  -- a needed row was busy in another transaction; done next pass
+  big_stories_skipped INTEGER, -- over c_max_story_rows rows to change: left for a hand-run (NULL limits)
   busy               BOOLEAN,  -- another call holds the pass right now; this one did nothing
   took_ms            INTEGER,
   more_pending       BOOLEAN   -- the pass is not finished: call again
@@ -129,6 +133,9 @@ SET lock_timeout = '500ms'
 AS $$
 DECLARE
   c_job      CONSTANT TEXT := 'retire_old_article_embeddings';
+  -- Keeps one story's write well inside a call (PROD's largest story has 160 articles).
+  c_max_story_rows CONSTANT INTEGER := 1000;
+  v_todo     INTEGER;
   t0         TIMESTAMPTZ := clock_timestamp();
   v_after    BIGINT;
   v_done_at  TIMESTAMPTZ;
@@ -143,7 +150,8 @@ BEGIN
       p_max_stories, p_max_ms USING ERRCODE = '22023';
   END IF;
 
-  stories_cleared := 0; embeddings_cleared := 0; articles_stamped := 0; stories_skipped := 0;
+  stories_cleared := 0; embeddings_cleared := 0; articles_stamped := 0;
+  stories_skipped := 0; big_stories_skipped := 0;
   busy := false;
   more_pending := false;
 
@@ -175,42 +183,53 @@ BEGIN
     v_after := v_story_id;
 
     BEGIN
-      -- The rule and the write in one statement: the whole story, or none of it.
-      WITH members AS (
-        SELECT a.id,
-               a.embedding_v1 IS NOT NULL     AS has_vector,
-               a.embedding_retired_at IS NULL AS unstamped,
-               COALESCE(a.published_at, a.created_at) AS article_at
-          FROM public.article_story x
-          JOIN public.articles a ON a.id = x.article_id
-         WHERE x.story_id = v_story_id
-      ),
-      retirable AS (
-        SELECT 1
-          FROM public.stories s
-         WHERE s.id = v_story_id
-           AND s.first_seen_at < now() - INTERVAL '7 days'                    -- Judge window (NULL: never)
-           AND (SELECT MAX(m.article_at) FROM members m) < now() - INTERVAL '30 days'
-      ),
-      changed AS (
-        UPDATE public.articles a
-           SET embedding_v1         = NULL,
-               embedding_retired_at = COALESCE(a.embedding_retired_at, now())
-          FROM members m
-         WHERE a.id = m.id
-           AND (m.has_vector OR m.unstamped)
-           AND EXISTS (SELECT 1 FROM retirable)
-        RETURNING m.has_vector, m.unstamped
-      )
-      SELECT COUNT(*) FILTER (WHERE has_vector), COUNT(*) FILTER (WHERE unstamped)
-        INTO v_cleared, v_stamped
-        FROM changed;
+      -- First take every row a retirement could change, in one statement and without waiting
+      -- (NOWAIT), so lock waits cannot add up across a story's articles.
+      SELECT COUNT(*) INTO v_todo FROM (
+        SELECT 1 FROM public.article_story x JOIN public.articles a ON a.id = x.article_id
+         WHERE x.story_id = v_story_id AND (a.embedding_v1 IS NOT NULL OR a.embedding_retired_at IS NULL)
+           FOR UPDATE OF a NOWAIT) todo;
 
-      IF v_cleared + v_stamped > 0 THEN
-        stories_cleared := stories_cleared + 1;
+      IF v_todo > c_max_story_rows AND p_max_ms IS NOT NULL THEN
+        big_stories_skipped := big_stories_skipped + 1;
+      ELSIF v_todo > 0 THEN
+        -- The rule and the write in one statement: the whole story, or none of it.
+        WITH members AS (
+          SELECT a.id,
+                 a.embedding_v1 IS NOT NULL     AS has_vector,
+                 a.embedding_retired_at IS NULL AS unstamped,
+                 COALESCE(a.published_at, a.created_at) AS article_at
+            FROM public.article_story x
+            JOIN public.articles a ON a.id = x.article_id
+           WHERE x.story_id = v_story_id
+        ),
+        retirable AS (
+          SELECT 1
+            FROM public.stories s
+           WHERE s.id = v_story_id
+             AND s.first_seen_at < now() - INTERVAL '7 days'                    -- Judge window (NULL: never)
+             AND (SELECT MAX(m.article_at) FROM members m) < now() - INTERVAL '30 days'
+        ),
+        changed AS (
+          UPDATE public.articles a
+             SET embedding_v1         = NULL,
+                 embedding_retired_at = COALESCE(a.embedding_retired_at, now())
+            FROM members m
+           WHERE a.id = m.id
+             AND (m.has_vector OR m.unstamped)
+             AND EXISTS (SELECT 1 FROM retirable)
+          RETURNING m.has_vector, m.unstamped
+        )
+        SELECT COUNT(*) FILTER (WHERE has_vector), COUNT(*) FILTER (WHERE unstamped)
+          INTO v_cleared, v_stamped
+          FROM changed;
+
+        IF v_cleared + v_stamped > 0 THEN
+          stories_cleared := stories_cleared + 1;
+        END IF;
+        embeddings_cleared := embeddings_cleared + v_cleared;
+        articles_stamped   := articles_stamped + v_stamped;
       END IF;
-      embeddings_cleared := embeddings_cleared + v_cleared;
-      articles_stamped   := articles_stamped + v_stamped;
     EXCEPTION WHEN lock_not_available THEN
       -- Busy article: this story's write is undone as a whole and waits for the next pass.
       stories_skipped := stories_skipped + 1;

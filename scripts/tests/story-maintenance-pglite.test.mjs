@@ -453,6 +453,20 @@ await test('the migration seeds the pass row, so a first pass starts right away'
   const { db } = await retireDb();
   assert.deepEqual(await cursor(db), { after_id: 0, done: false });
 });
+await test('a story with over 1,000 rows to change is left for a hand-run, which retires it whole', async () => {
+  const { db } = await retireDb();
+  await db.exec(String.raw`insert into public.stories(id, first_seen_at) values (9, now() - interval '90 days');
+    insert into public.articles(id, published_at, created_at, embedding_v1)
+      select 'big-' || g, now() - interval '60 days', now() - interval '60 days', '[1,2,3]' from generate_series(1, 1001) g;
+    insert into public.article_story select 'big-' || g, 9 from generate_series(1, 1001) g;`);
+  const batched = await retire(db, 5000, 3000);
+  assert.deepEqual([batched.big_stories_skipped, batched.stories_cleared], [1, RETIRED_STORIES]);
+  const bigLeft = async () => Number((await one(db, "select count(*) n from public.articles where id like 'big-%' and embedding_v1 is not null")).n);
+  assert.equal(await bigLeft(), 1001, 'untouched by the batched call');
+  const byHand = await retire(db, null, null, true);
+  assert.deepEqual([byHand.big_stories_skipped, byHand.stories_cleared, byHand.embeddings_cleared], [0, 1, 1001]);
+  assert.equal(await bigLeft(), 0);
+});
 await test('time cap: stops after the first slow story, which is fully retired', async () => {
   const { db } = await retireDb();
   await db.exec(String.raw`create function public.slow_row() returns trigger language plpgsql as $$
