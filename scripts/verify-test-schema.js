@@ -70,7 +70,7 @@ async function verifySchema() {
 
   // 3. Check RSS system tables
   console.log('\nChecking RSS system tables...');
-  const rssTables = ['stories', 'article_story', 'feed_registry', 'job_queue'];
+  const rssTables = ['stories', 'article_story', 'feed_registry'];
   
   for (const table of rssTables) {
     const { error } = await supabase

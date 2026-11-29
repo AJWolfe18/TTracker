@@ -774,8 +774,8 @@ Admin tab ignores all of them (never selects, never writes). Public frontend ren
 
 ## Deprecated Tables
 
-### `job_queue` (DEPRECATED)
-**Status:** Table exists but system no longer uses it. Job queue worker replaced by inline `rss-tracker-supabase.js`.
+### `job_queue` (DROPPED)
+**Status:** Dropped with its RPCs and triggers by migration 145 (ADO-653, November 28, 2026). The inline `rss-tracker-supabase.js` run replaced it (TTRC-266). `upsert_article_and_enqueue_jobs` keeps its name but no longer writes jobs; it returns `{article_id, is_new}`.
 
 ### `political_entries` (DEPRECATED)
 **Status:** Legacy table from pre-RSS system. Read-only historical data.

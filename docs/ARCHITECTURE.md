@@ -92,6 +92,6 @@ Neither vendor runs on TEST or localhost, so analytics are only observable on tr
 - Why Claude agents replaced GPT/Perplexity pipelines → [decisions/0001-claude-agents-over-gpt-pipelines.md](decisions/0001-claude-agents-over-gpt-pipelines.md)
 - Judge deploy tally → `docs/features/clustering-judge/prod-deployment-manifest.md`
 - How clustering works → `docs/architecture/clustering-scoring.md`
-- RSS system detail → `docs/architecture/rss-system.md`
+- Running and debugging the RSS pipeline → `docs/guides/features/rss-pipeline-operations.md`
 - Database schema → `docs/database/database-schema.md`
 - Cloud agent mechanics → `docs/reference/cloud-agent-runbook.md`

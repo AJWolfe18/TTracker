@@ -1,17 +1,12 @@
 name: RSS Pipeline Health Check
 
 on:
-  push:
-    paths:
-      - 'scripts/seed-fetch-jobs.js'
-      - 'scripts/rss/**'
-      - 'migrations/**'
+  # No push trigger (ADO-653): every check reads PROD, so a push has nothing to test.
   schedule:
     - cron: '41 */6 * * *'  # Every 6 hours (off-peak minute)
   # ADO-639: the Netlify scheduled function netlify/functions/health-check-trigger.mjs dispatches this
   # workflow on main once a day at 13:23 UTC. That run (or a manual one) does the two daily checks below;
-  # push runs skip them, and scheduled runs only offer to do them after 14:00 UTC as a backup (the
-  # "Daily run watchdog" step). Each daily check runs once per day whichever run starts it: it claims the
+  # scheduled runs only offer to do them after 14:00 UTC as a backup (the "Daily run watchdog" step). Each daily check runs once per day whichever run starts it: it claims the
   # day in the database first (daily_check_claims, migration 139, ADO-645).
   workflow_dispatch:
     inputs:
@@ -22,7 +17,7 @@ on:
         default: false
 
 jobs:
-  preflight:
+  health-check:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,26 +34,10 @@ jobs:
       
       - name: Install dependencies
         run: npm ci
-      
-      - name: Run preflight check
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_TEST_URL || secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_TEST_SERVICE_KEY || secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: |
-          echo "🚀 Running preflight check..."
-          node scripts/preflight-check.js
-
-      - name: Check job queue state
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_TEST_URL || secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_TEST_SERVICE_KEY || secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: |
-          echo "📊 Checking job queue state..."
-          node scripts/diagnose-job-queue.js
 
       # ADO-586: alert when a Claude routine has gone silent (Judge, Stories; ADO-624 added SCOTUS,
       # EO, Pardons and the Election front agent). It reads PROD, so it
-      # runs on main only: a push or a manual run on test skips it and never touches PROD.
+      # runs on main only: a manual run on test skips it and never touches PROD.
       # The script exits 1 only when the check could not run at all (missing credentials, crash,
       # npm ci failed). continue-on-error keeps the health check green, and the next step reports
       # that failure to Discord: a dead monitor must never be silent.

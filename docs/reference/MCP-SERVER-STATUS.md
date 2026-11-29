@@ -28,14 +28,14 @@ Claude can directly:
 - Query database tables: `"Show me the last 10 articles in TEST"`
 - Check data integrity: `"Count duplicate entries from today"`
 - Verify migrations: `"List all tables and their row counts"`
-- Debug issues: `"Check job_queue status for stuck jobs"`
+- Debug issues: `"Show today's pipeline_skips by pipeline and reason"`
 - Analyze data: `"Show distribution of entry categories"`
 
 ## Usage Examples
 
 ```
-You: "Check if there are any stuck jobs in the RSS pipeline"
-Claude: [Queries job_queue table directly and shows results]
+You: "Did the last RSS runs succeed?"
+Claude: [Queries admin.run_stats directly and shows results]
 
 You: "How many executive orders were added this month?"
 Claude: [Runs query and provides exact count]

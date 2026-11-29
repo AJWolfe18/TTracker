@@ -133,16 +133,10 @@ export class RSSTracker {
       // Fetch feed via existing fetch_feed.js logic
       console.log(`📡 Fetching feed ${feed.id}: ${feed.source_name}`);
 
-      // Wrap call to match handleFetchFeed signature (expects full job object)
       const result = await handleFetchFeed({
-        id: `inline-feed-${feed.id}`,
-        type: 'fetch_feed',
-        attempts: 0,
-        payload: {
-          feed_id: feed.id,
-          url: feed.feed_url,  // Column is feed_url, not url
-          source_name: feed.source_name
-        }
+        feed_id: feed.id,
+        url: feed.feed_url,  // Column is feed_url, not url
+        source_name: feed.source_name
       }, this.supabase);
 
       // Guard against missing result
