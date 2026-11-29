@@ -125,7 +125,7 @@ docs/features/
 2. Fix + local tests (unit, PGlite, `npm run qa:smoke`) - these touch nothing shared
 3. Run `/simplify` on the change and re-run the tests (Josh, November 27, 2026: "I want this to be human readable code"). Every non-trivial change, same skip list as the review
 4. In-session two-pass code review (see "During Work"; `/code-review medium` or higher counts), fix real findings
-5. Write the Codex brief and run it yourself: `npm run codex:review -- <brief.md>` (Josh, November 28, 2026: he prefers Claude runs it; it uses his Codex app login, read-only, on the working tree). Fix findings and re-run until clean, then report the results to Josh
+5. Write the Codex brief and run it yourself: `npm run codex:review -- <brief.md>` (Josh, November 28, 2026: he prefers Claude runs it; it uses his Codex app login, read-only, on the working tree). Fix findings and re-run until clean, then report the results to Josh. **Read-only tooling** (reports, checkers like `verify:prod`, dev scripts that write nothing shared) is capped at **2 Codex rounds**, provided every major finding (P1, or a P2 that can realistically happen) is fixed; log the remaining edge cases on the card instead of another round (Josh, November 28, 2026). Anything touching PROD data, migrations or the pipeline still runs until clean
 6. Only then: commit + push to `test` (auto-deploys to Netlify TEST), apply TEST migrations, deploy TEST edge functions
 7. **Why this order (November 7, 2026):** pushing first was left over from when Codex reviewed PRs on GitHub (retired August 25, 2026). Codex now runs locally on unpushed code, and TEST's database, edge functions and site are shared, so an unreviewed push can break TEST (it did: ADO-547 moves, November 7)
 
