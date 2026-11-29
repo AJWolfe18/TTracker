@@ -25,7 +25,7 @@ const ALLOWED_FIELDS = [
 // Valid enum values (mirrored from admin-pardons)
 const VALID_CLEMENCY_TYPES = ['pardon', 'commutation', 'pre_emptive']
 const VALID_STATUS = ['confirmed', 'reported']
-const VALID_RECIPIENT_TYPES = ['person', 'group']
+const VALID_RECIPIENT_TYPES = ['person', 'group', 'organization']
 const VALID_POST_PARDON_STATUS = ['quiet', 'under_investigation', 're_offended']
 const VALID_CRIME_CATEGORIES = [
   'white_collar', 'obstruction', 'political_corruption',
