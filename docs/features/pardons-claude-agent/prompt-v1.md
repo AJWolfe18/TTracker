@@ -337,6 +337,8 @@ If `post_pardon_status` is anything other than `'quiet'`, set `needs_review = tr
 
 **Group pardons (recipient_type = 'group'):** Research the group/action rather than individual recipients. Use `recipient_criteria` for context on who's included. Set `crime_description` to describe the shared offense (e.g., "Participated in the January 6th Capitol breach..."). Set `donation_amount_usd` to `null` (no individual donor). Assess `corruption_level` based on the political transaction for the group as a whole (e.g., Jan 6 mass pardon = L4 inner circle protection).
 
+**Organization pardons (recipient_type = 'organization', migration 148):** the recipient is a company, not a person. Research the company: what it did, who owns and runs it, and whether its owners or executives were pardoned too (DOJ often pardons a company and its owner on the same day, in the same district). A Trump connection or donation usually runs through the owners: name them in `trump_connection_detail` and source it. In the copy, the company is "it", never "he" or "she". The identity check and post-pardon searches use the company name.
+
 ### Step 4: Produce Enrichment
 
 For each pardon, use your research to produce ALL of the following fields in a single pass.
@@ -593,7 +595,7 @@ curl -s -X POST "${SUPABASE_URL}/rest/v1/rpc/pardons_due_for_recheck" \
   -d '{"p_limit": 10}'
 ```
 
-Each row: `id, recipient_name, pardon_date, clemency_type, conviction_district, case_number, offense_raw, post_pardon_status, post_pardon_notes, source_urls, post_pardon_checked_at, pool_size`. Keep each row's `source_urls`: a hit PATCH sends that whole array back with the new URL added. Put `pool_size` in the Step 7 log (6.5g) so a growing backlog is visible. The database decides who is due (published person pardons, not id 3: every 14 days when pardoned within 180 days or a Jan 6 recipient, otherwise every 60 days, never-checked first). Do not add your own filter.
+Each row: `id, recipient_name, pardon_date, clemency_type, conviction_district, case_number, offense_raw, post_pardon_status, post_pardon_notes, source_urls, post_pardon_checked_at, pool_size`. Keep each row's `source_urls`: a hit PATCH sends that whole array back with the new URL added. Put `pool_size` in the Step 7 log (6.5g) so a growing backlog is visible. The database decides who is due (published person and company pardons, not id 3: every 14 days when pardoned within 180 days or a Jan 6 recipient, otherwise every 60 days, never-checked first). Do not add your own filter.
 - `[]` = nothing due. Go to Step 7.
 - An error with code `PGRST202` = migration 132 is missing. Do not recheck; add `"recheck skipped: pardons_due_for_recheck missing (migration 132)"` to the log `errors` and go to Step 7.
 
@@ -889,6 +891,7 @@ These 5 pardons are fact-checked against news reporting, FEC records, and court 
 | PATCH write returns HTTP error | Log the error, increment `pardons_failed`, continue to next |
 | Concurrent run detected | Log skip, PATCH your log to `completed`, stop |
 | Group pardon (recipient_type = 'group') | Research the group/action, not individual members. Use `recipient_criteria` for context. |
+| Organization pardon (recipient_type = 'organization') | A company. Research the company and its owners (often pardoned the same day). The copy calls it "it". |
 
 **Never stop on a single pardon failure.** Process remaining pardons and log the failure in `pardon_details`.
 

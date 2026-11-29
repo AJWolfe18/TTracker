@@ -201,16 +201,16 @@ VALUES (
 |--------|------|-------------|
 | id | BIGINT | Primary key (GENERATED ALWAYS AS IDENTITY) |
 | recipient_name | TEXT | NOT NULL - Name of pardon recipient |
-| recipient_slug | TEXT | Auto-generated URL slug |
+| recipient_slug | TEXT | Auto-generated from the name on insert, max 80 chars since migration 148 (internal: the site links pardons by id) |
 | nickname | TEXT | Optional nickname |
 | photo_url | TEXT | Optional photo URL |
-| recipient_type | TEXT | 'person' or 'group' (default: 'person') |
+| recipient_type | TEXT | 'person', 'group' or 'organization' (a company, migration 148; default: 'person') |
 | recipient_count | INT | For groups only - how many people |
 | recipient_criteria | TEXT | For groups only - who qualifies |
 | pardon_date | DATE | NOT NULL - When pardon was granted |
 | clemency_type | TEXT | 'pardon', 'commutation', 'pre_emptive' |
 | status | TEXT | 'confirmed' or 'reported' |
-| conviction_district | TEXT | DOJ ingestion field |
+| conviction_district | TEXT | DOJ ingestion field, in the court's own name ('Southern District of Florida'; several courts as '1. ...; 2. ...'). Normalized by scripts/lib/pardon-fields.js |
 | case_number | TEXT | DOJ ingestion field |
 | offense_raw | TEXT | Raw offense text from DOJ |
 | crime_description | TEXT | Human-readable crime description |

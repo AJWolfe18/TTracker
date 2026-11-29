@@ -75,7 +75,7 @@ const VALID_RESEARCH_STATUSES = new Set(['complete', 'in_progress', 'pending'])
 
 const VALID_POST_PARDON_STATUSES = new Set(['quiet', 'under_investigation', 're_offended'])
 
-const VALID_RECIPIENT_TYPES = new Set(['person', 'group'])
+const VALID_RECIPIENT_TYPES = new Set(['person', 'group', 'organization'])
 
 const VALID_SORT_OPTIONS = new Set(['date', 'corruption', 'name'])
 

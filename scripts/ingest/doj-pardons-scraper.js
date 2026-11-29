@@ -19,6 +19,7 @@ import crypto from 'crypto';
 import zlib from 'zlib';
 import { pathToFileURL } from 'url';
 import { recordSkip, PIPELINES, REASONS } from '../lib/skip-reasons.js';
+import { normalizeConvictionDistrict, recipientTypeForName } from '../lib/pardon-fields.js';
 
 // ============================================================================
 // Configuration
@@ -288,10 +289,11 @@ export function parseDOJHtml(html) {
 
         const pardon = {
           recipient_name: recipientName,
-          recipient_type: 'person',
+          // ADO-263: DOJ lists companies in the same table as people
+          recipient_type: recipientTypeForName(recipientName),
           pardon_date: currentDate,
           clemency_type: clemencyType,
-          conviction_district: district || null,
+          conviction_district: normalizeConvictionDistrict(district),
           original_sentence: sentenced || null,
           offense_raw: offense || null,
           primary_source_url: warrantUrl,
@@ -816,6 +818,7 @@ async function main() {
     if (DRY_RUN) {
       console.log('\n🔍 Dry run complete. Would have processed:');
       console.log(`  - ${pardons.filter(p => p.recipient_type === 'person').length} individual pardons`);
+      out(`  - ${pardons.filter(p => p.recipient_type === 'organization').length} company pardons`);
       console.log(`  - ${pardons.filter(p => p.recipient_type === 'group').length} group pardons`);
 
       // Show first 5 as sample
