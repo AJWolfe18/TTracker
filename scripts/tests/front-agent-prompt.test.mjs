@@ -112,7 +112,7 @@ const settings = JSON.parse(readFileSync(new URL('../../.claude/settings.json', 
 const RULE = 'Bash(node scripts/fronts/front-agent-db.js *)';
 assert.ok(settings.permissions.allow.includes(RULE), `.claude/settings.json must allow exactly ${RULE}`);
 assert.ok(!/curl\s+-s\s+-X\s+POST\s+"\$\{API\}/.test(prompt), 'prompt must not call PostgREST with curl');
-for (const verb of ['fronts', 'candidates 25', 'record tmp/fronts-page-1.json', 'assign ', 'decline ', 'refresh', 'notify ', 'heartbeat ']) {
+for (const verb of ['fronts', 'candidates 25', 'record tmp/fronts-page-1.json', 'assign ', 'decline ', 'refresh', 'heartbeat ']) {
   assert.ok(prompt.includes(`node scripts/fronts/front-agent-db.js ${verb}`), `prompt must use the script's ${verb.split(' ')[0]} command`);
 }
 // every command line in a prompt code block starts with the allowed prefix (the rule matches nothing else)
@@ -174,7 +174,6 @@ try {
     assert.equal(r.json.status, 'dry_run', `dry-run ${args[0]} writes nothing`);
     assert.equal(writes(r.requests).length, 0, `dry-run ${args[0]} sends no write`);
   }
-  assert.equal(run(['notify', 'hello']).json.status, 'skipped', 'notify without a webhook is a no-op');
 
   // fronts: the agent fronts with their definitions, blank definitions dropped
   r = run(['fronts']);
