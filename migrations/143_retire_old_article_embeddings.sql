@@ -47,12 +47,14 @@
 --     that merge_stories and unmerge_story take before they move articles
 --     (migrations 102, 105, 107), with NOWAIT. So membership cannot change under
 --     the write, and a story a merge holds is skipped, not waited for.
---   - No long lock waits: each story is its own sub-block, and the function runs
---     with lock_timeout 500 ms for any other lock (an article an admin edit
---     holds). A busy story is undone as a whole and skipped (stories_skipped),
---     done in the next pass. A story with over 1,000 rows to change (counted with
---     a LIMIT, no locks) is left for a hand-run with NULL limits
---     (big_stories_skipped; PROD's largest has 160), so one story's write stays small. The cursor
+--   - No lock waits: each story is its own sub-block that takes, in this order and
+--     all with NOWAIT, the story row and then every article row it will change,
+--     before it writes. Any of them busy (a merge, an admin edit) undoes and
+--     skips the whole story (stories_skipped), done in the next pass.
+--     lock_timeout 500 ms is only a safety net. In a batched call, a story with
+--     over 1,000 rows to change (counted after the story lock, so a merge cannot
+--     grow it) is left for a hand-run with NULL limits (big_stories_skipped;
+--     PROD's largest story has 160 articles), so one story's write stays small. The cursor
 --     row is seeded here and taken with SKIP LOCKED: a second caller gets
 --     busy = true at once. So a lock can never push a call toward the ~8 s limit.
 --   - Per call: at most p_max_stories stories looked at, stopping after p_max_ms
@@ -185,62 +187,68 @@ BEGIN
     v_seen  := v_seen + 1;
     v_after := v_story_id;
 
-    -- Rows a retirement could change, counted only up to the cap (no locks, bounded work).
-    SELECT COUNT(*) INTO v_todo FROM (
-      SELECT 1 FROM public.article_story x JOIN public.articles a ON a.id = x.article_id
-       WHERE x.story_id = v_story_id AND (a.embedding_v1 IS NOT NULL OR a.embedding_retired_at IS NULL)
-       LIMIT c_max_story_rows + 1) todo;
-
-    BEGIN
-      IF v_todo > c_max_story_rows AND p_max_ms IS NOT NULL THEN
-        big_stories_skipped := big_stories_skipped + 1;
-      ELSIF v_todo > 0 THEN
-        -- The lock merge_stories and unmerge_story take on a story before they move its
-        -- articles (migrations 102, 105, 107). Holding it, no merge can change this story's
-        -- membership under the statement below; if one holds it now, skip (NOWAIT).
+    -- Anything left to retire in this story? (cheap, no locks)
+    IF EXISTS (SELECT 1 FROM public.article_story x JOIN public.articles a ON a.id = x.article_id
+                WHERE x.story_id = v_story_id AND (a.embedding_v1 IS NOT NULL OR a.embedding_retired_at IS NULL)) THEN
+      BEGIN
+        -- 1. The lock merge_stories and unmerge_story take on a story before they move its
+        --    articles (migrations 102, 105, 107). From here no merge can change this story's
+        --    membership; if one holds it now, skip (NOWAIT).
         PERFORM 1 FROM public.stories WHERE id = v_story_id FOR UPDATE NOWAIT;
-        -- The rule and the write in one statement: the whole story, or none of it.
-        WITH members AS (
-          SELECT a.id,
-                 a.embedding_v1 IS NOT NULL     AS has_vector,
-                 a.embedding_retired_at IS NULL AS unstamped,
-                 COALESCE(a.published_at, a.created_at) AS article_at
-            FROM public.article_story x
-            JOIN public.articles a ON a.id = x.article_id
-           WHERE x.story_id = v_story_id
-        ),
-        retirable AS (
-          SELECT 1
-            FROM public.stories s
-           WHERE s.id = v_story_id
-             AND s.first_seen_at < now() - INTERVAL '7 days'                    -- Judge window (NULL: never)
-             AND (SELECT MAX(m.article_at) FROM members m) < now() - INTERVAL '30 days'
-        ),
-        changed AS (
-          UPDATE public.articles a
-             SET embedding_v1         = NULL,
-                 embedding_retired_at = COALESCE(a.embedding_retired_at, now())
-            FROM members m
-           WHERE a.id = m.id
-             AND (m.has_vector OR m.unstamped)
-             AND EXISTS (SELECT 1 FROM retirable)
-          RETURNING m.has_vector, m.unstamped
-        )
-        SELECT COUNT(*) FILTER (WHERE has_vector), COUNT(*) FILTER (WHERE unstamped)
-          INTO v_cleared, v_stamped
-          FROM changed;
+        -- 2. Every row the write will change, taken now without waiting, so the write below
+        --    never waits on a row. Batched calls take at most one row over the cap.
+        SELECT COUNT(*) INTO v_todo FROM (
+          SELECT 1 FROM public.article_story x JOIN public.articles a ON a.id = x.article_id
+           WHERE x.story_id = v_story_id AND (a.embedding_v1 IS NOT NULL OR a.embedding_retired_at IS NULL)
+           LIMIT CASE WHEN p_max_ms IS NULL THEN NULL ELSE c_max_story_rows + 1 END
+             FOR UPDATE OF a NOWAIT) todo;
 
-        IF v_cleared + v_stamped > 0 THEN
-          stories_cleared := stories_cleared + 1;
+        IF v_todo > c_max_story_rows AND p_max_ms IS NOT NULL THEN
+          big_stories_skipped := big_stories_skipped + 1;
+        ELSE
+          -- 3. The rule and the write in one statement: the whole story, or none of it.
+          WITH members AS (
+            SELECT a.id,
+                   a.embedding_v1 IS NOT NULL     AS has_vector,
+                   a.embedding_retired_at IS NULL AS unstamped,
+                   COALESCE(a.published_at, a.created_at) AS article_at
+              FROM public.article_story x
+              JOIN public.articles a ON a.id = x.article_id
+             WHERE x.story_id = v_story_id
+          ),
+          retirable AS (
+            SELECT 1
+              FROM public.stories s
+             WHERE s.id = v_story_id
+               AND s.first_seen_at < now() - INTERVAL '7 days'                    -- Judge window (NULL: never)
+               AND (SELECT MAX(m.article_at) FROM members m) < now() - INTERVAL '30 days'
+          ),
+          changed AS (
+            UPDATE public.articles a
+               SET embedding_v1         = NULL,
+                   embedding_retired_at = COALESCE(a.embedding_retired_at, now())
+              FROM members m
+             WHERE a.id = m.id
+               AND (m.has_vector OR m.unstamped)
+               AND EXISTS (SELECT 1 FROM retirable)
+            RETURNING m.has_vector, m.unstamped
+          )
+          SELECT COUNT(*) FILTER (WHERE has_vector), COUNT(*) FILTER (WHERE unstamped)
+            INTO v_cleared, v_stamped
+            FROM changed;
+
+          IF v_cleared + v_stamped > 0 THEN
+            stories_cleared := stories_cleared + 1;
+          END IF;
+          embeddings_cleared := embeddings_cleared + v_cleared;
+          articles_stamped   := articles_stamped + v_stamped;
         END IF;
-        embeddings_cleared := embeddings_cleared + v_cleared;
-        articles_stamped   := articles_stamped + v_stamped;
-      END IF;
-    EXCEPTION WHEN lock_not_available THEN
-      -- A merge holds the story, or an article stayed locked past lock_timeout: this story's
-      -- write is undone as a whole and waits for the next pass.
-      stories_skipped := stories_skipped + 1;
-    END;
+      EXCEPTION WHEN lock_not_available THEN
+        -- A merge holds the story, or another transaction holds one of its rows: this story's
+        -- write is undone as a whole and waits for the next pass.
+        stories_skipped := stories_skipped + 1;
+      END;
+    END IF;
 
     IF clock_timestamp() - t0 >= p_max_ms * INTERVAL '1 millisecond' THEN
       more_pending := true;
