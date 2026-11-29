@@ -122,6 +122,28 @@ for (const [env, db] of [['PROD', prod], ['TEST', testDb]]) {
   });
 }
 
+// The table is kept wherever it exists, so the verify row must catch a drifted one.
+const DROP_FKS = `alter table public.feed_compliance_rules drop constraint feed_compliance_rules_feed_id_fkey,
+                                                    drop constraint fk_feed_compliance_rules_feed;`;
+const FK = 'foreign key (feed_id) references public.feed_registry';
+const DRIFTS = {
+  'a foreign key to the wrong column': `${DROP_FKS} alter table public.feed_compliance_rules add ${FK}(alternate_id) on delete cascade;`,
+  'a wrong foreign key next to the right ones': `alter table public.feed_compliance_rules add ${FK}(alternate_id) on delete cascade;`,
+  'a foreign key that is NOT VALID': `${DROP_FKS} alter table public.feed_compliance_rules add ${FK}(id) on delete cascade not valid;`,
+  'a foreign key with ON DELETE RESTRICT': `${DROP_FKS} alter table public.feed_compliance_rules add ${FK}(id) on delete restrict;`,
+  'a foreign key with ON UPDATE CASCADE': `${DROP_FKS} alter table public.feed_compliance_rules add ${FK}(id) on delete cascade on update cascade;`,
+  'no foreign key': DROP_FKS,
+};
+for (const [drift, sql] of Object.entries(DRIFTS)) {
+  await test(`TEST with ${drift}: shape_ok = false`, async () => {
+    const db = await testDb.clone();
+    await db.exec(`alter table public.feed_registry add column alternate_id bigint unique;
+                   update public.feed_registry set alternate_id = id; ${sql}`);
+    assert.equal((await apply(db)).verify.shape_ok, false);
+    await db.close();
+  });
+}
+
 await test('PROD: a feed added later gets its rule on a re-run; deleting a feed deletes its rule', async () => {
   await prod.exec(`insert into public.feed_registry values (4, 'New Feed', 'New Source', true)`);
   assert.deepEqual((await apply(prod)).verify, EXPECT(4));

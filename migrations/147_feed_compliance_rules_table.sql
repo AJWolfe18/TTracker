@@ -105,13 +105,25 @@ SELECT
      FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'feed_compliance_rules')
     = 'feed_id bigint NO -, source_name text YES -, allow_full_text boolean NO false, max_chars integer NO 1200, notes text YES -'
-  AND EXISTS (SELECT 1 FROM pg_constraint
-               WHERE conrelid = 'public.feed_compliance_rules'::regclass AND contype = 'p'
-                 AND pg_get_constraintdef(oid) = 'PRIMARY KEY (feed_id)')
-  -- Catalog fields, not the printed definition: that names the schema when public is off the search_path.
-  AND EXISTS (SELECT 1 FROM pg_constraint
-               WHERE conrelid = 'public.feed_compliance_rules'::regclass AND contype = 'f'
-                 AND confrelid = 'public.feed_registry'::regclass AND confdeltype = 'c') AS shape_ok,
+  -- Keys, from catalog fields (the printed definition names the schema when public is off the
+  -- search_path), columns by name: the primary key is (feed_id), and there is at least one foreign key
+  -- and EVERY foreign key is feed_id -> feed_registry(id), ON DELETE CASCADE, ON UPDATE NO ACTION,
+  -- MATCH SIMPLE, not deferrable, validated. TEST has two such keys (024 added a copy); PROD gets one.
+  AND (WITH keys AS (
+         SELECT c.contype, c.confrelid, c.confdeltype, c.confupdtype, c.confmatchtype, c.condeferrable, c.convalidated,
+                ARRAY(SELECT a.attname::text FROM pg_attribute a
+                       WHERE a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)) AS cols,
+                ARRAY(SELECT a.attname::text FROM pg_attribute a
+                       WHERE a.attrelid = c.confrelid AND a.attnum = ANY (c.confkey)) AS ref_cols
+           FROM pg_constraint c
+          WHERE c.conrelid = 'public.feed_compliance_rules'::regclass AND c.contype IN ('p', 'f'))
+       SELECT count(*) FILTER (WHERE contype = 'p' AND cols = '{feed_id}' AND convalidated) = 1
+          AND count(*) FILTER (WHERE contype = 'f') >= 1
+          AND bool_and(contype = 'p'
+                       OR (cols = '{feed_id}' AND confrelid = 'public.feed_registry'::regclass AND ref_cols = '{id}'
+                           AND confdeltype = 'c' AND confupdtype = 'a' AND confmatchtype = 's'
+                           AND NOT condeferrable AND convalidated))
+         FROM keys) AS shape_ok,
   (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.feed_compliance_rules'::regclass) AS rls_enabled,
   has_table_privilege('anon', 'public.feed_compliance_rules', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE') AS anon_access,
   has_table_privilege('authenticated', 'public.feed_compliance_rules', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE') AS authenticated_access,
