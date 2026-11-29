@@ -39,6 +39,7 @@ This file configures OpenAI Codex code review for TrumpyTracker.
 - Edge Functions: Must include CORS headers
 - Async: Must use try-catch for error handling
 - SQL: Must be parameterized (no string concatenation)
+- Findings by root cause: when several findings share one cause (e.g. brittle exact-string matching, a missing shared helper, a copied list), report them as ONE finding naming the cause and the general fix, not as separate patches (Josh, November 28, 2026)
 
 ### What NOT to Flag
 - Test files (files with `test` in the name)

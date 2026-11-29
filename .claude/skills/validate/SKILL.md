@@ -61,7 +61,7 @@ If ANY of these are true, **STOP and ask the user:**
 - [ ] CORS headers present in Edge Functions
 
 ### Testing
-- [ ] Run relevant QA suite: `npm run qa:smoke` (always) plus the specific suite if clustering/article-flow/job-queue changes (`npm run qa:*` in package.json)
+- [ ] Run relevant QA suite: `npm run qa:smoke` (always) plus the specific suite if clustering/article-flow changes (`npm run qa:*` in package.json)
 - [ ] Test edge cases manually (identify at least 2-3 scenarios)
 - [ ] Verify no regressions in existing functionality
 

@@ -184,13 +184,13 @@ function shouldKeepItem(item, feedConfig) {
 }
 
 /**
- * Handle fetch_feed job from the job queue with P1 production fixes
- * @param {Object} job - Job payload with { feed_id, url, source_name }
+ * Fetch one feed and store its new articles (called by the inline RSS run, rss-tracker-supabase.js)
+ * @param {Object} feed - { feed_id, url, source_name }
  * @param {Object} db - Database client (Supabase)
  * @returns {Object} - Processing results
  */
-async function handleFetchFeed(job, db) {
-  const { feed_id, url, source_name } = job.payload;
+async function handleFetchFeed(feed, db) {
+  const { feed_id, url, source_name } = feed;
   const startTime = Date.now();
   const networkConfig = getNetworkConfig();
   
@@ -364,7 +364,7 @@ async function handleFetchFeed(job, db) {
           articlesProcessed++;
           if (result.is_new) {
             articlesCreated++;
-          } else if (result.enqueued) {
+          } else if (!result.skipped) {
             articlesUpdated++;
           }
         } catch (error) {
@@ -537,7 +537,7 @@ async function processArticleItemAtomic(item, feedUrl, sourceName, feedId, db, m
     throw e;
   }
 
-  // Use atomic database function for upsert + enqueue
+  // Atomic upsert. The RPC keeps its old name; since migration 145 (ADO-653) it no longer enqueues jobs.
   const { data: result, error } = await db
     .rpc('upsert_article_and_enqueue_jobs', {
       p_url: articleUrl,
@@ -560,17 +560,7 @@ async function processArticleItemAtomic(item, feedUrl, sourceName, feedId, db, m
     throw new Error('Atomic upsert returned no result');
   }
 
-  // Result is now a JSONB object, not an array
-  const { article_id, is_new, job_enqueued, job_id } = result;
-
-  return {
-    is_new,
-    enqueued: job_enqueued,
-    article_id,
-    url: articleUrl,
-    title: title,
-    job_id: job_id
-  };
+  return { is_new: result.is_new, article_id: result.article_id, url: articleUrl, title };
 }
 
 /**
