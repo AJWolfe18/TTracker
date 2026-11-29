@@ -610,6 +610,7 @@ export async function insertPardons(supabase, pardons, opts) {
     hold_count_unknown: [], // ADO-590: rows held while the hold-count lookup failed (fails the run)
     hold_unrecorded: [],  // ADO-590: rows held although their hold skip row could not be written (fails the run)
     unflagged: [],       // ADO-590: rows inserted as a guessed type whose review flag could not be written (fails the run)
+    insert_failed: [],   // ADO-263: rows the database refused or that threw (fails the run; each has a pipeline_skips row)
   };
 
   console.log(`\n📝 Processing ${pardons.length} pardons...`);
@@ -691,8 +692,7 @@ export async function insertPardons(supabase, pardons, opts) {
         .single();
 
       if (error) {
-        console.error(`  ❌ Error inserting ${pardon.recipient_name}:`, error.message);
-        stats.errors++;
+        await recordInsertFailure(supabase, stats, pardon, error);
         continue;
       }
 
@@ -723,12 +723,39 @@ export async function insertPardons(supabase, pardons, opts) {
       }
 
     } catch (err) {
-      console.error(`  ❌ Exception for ${pardon.recipient_name}:`, err.message);
-      stats.errors++;
+      await recordInsertFailure(supabase, stats, pardon, err);
     }
   }
 
   return stats;
+}
+
+/**
+ * A row that could not be stored: counted, listed for the run-failing tripwire, and written to
+ * pipeline_skips (ADO-466: no silent skips) so it shows in the admin Failures tab.
+ * ADO-263: a company row rejected by a CHECK means migration 148 is not applied on this database.
+ */
+async function recordInsertFailure(supabase, stats, pardon, error) {
+  const needsMigration148 = pardon.recipient_type === 'organization' && error?.code === '23514';
+  const detail = needsMigration148
+    ? `needs migration 148 (recipient_type 'organization'): ${error.message}`
+    : error?.message || String(error);
+  console.error(`  ❌ Error inserting ${pardon.recipient_name}: ${detail}`);
+  stats.errors++;
+  stats.insert_failed.push(`${pardon.recipient_name} (${detail})`);
+  await recordSkip(supabase, {
+    pipeline: PIPELINES.PARDONS_INGEST,
+    reason: REASONS.INSERT_FAILED,
+    entity_type: 'pardon',
+    metadata: {
+      recipient_name: pardon.recipient_name,
+      pardon_date: pardon.pardon_date,
+      source_key: pardon.source_key,
+      recipient_type: pardon.recipient_type,
+      error_code: error?.code ?? null,
+      detail,
+    },
+  });
 }
 
 /**
@@ -756,6 +783,9 @@ export function stalenessVerdict({ newestPageDate, newestDbDate, stats }) {
  */
 export function ingestTripwires(stats) {
   const msgs = [];
+  if (stats.insert_failed?.length) {
+    msgs.push(`${stats.insert_failed.length} row(s) could not be stored (see admin Failures tab): ${stats.insert_failed.join('; ')}`);
+  }
   if (stats.unflagged?.length) {
     msgs.push(`${stats.unflagged.length} row(s) inserted as a guessed type without their review flag (pipeline_skips write failed): ${stats.unflagged.join(', ')}`);
   }

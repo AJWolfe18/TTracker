@@ -96,3 +96,43 @@ A cosmetic bug: three problems in the pardons data that the DOJ scraper brings i
    - Is there a cheap guard worth adding?
 5. The slug trigger change. Check `left(...)`, the hash suffix, the 80-character bound, and the interaction with `uq_pardons_action`.
 6. `DISABLE` / `ENABLE TRIGGER` inside the transaction. Check the lock level, whether a failure partway through could leave the trigger off, and the Supabase SQL Editor's owner role.
+
+## Round 2 (after Codex round 1: two P2s, no P1)
+
+**Review range for round 2:** `7d86221..HEAD` (the full card is still `e84fa88..HEAD`).
+
+**P2-1: a refused insert left the run green.** This is one pattern fix: no silent skips (ADO-466), and a refused row fails the run.
+- `scripts/ingest/doj-pardons-scraper.js`
+  - `recordInsertFailure()` handles both the insert-error path and the exception path.
+  - It writes a `pipeline_skips` row with the new `REASONS.INSERT_FAILED` (`scripts/lib/skip-reasons.js`).
+  - It adds the row to `stats.insert_failed`.
+  - A company row refused with code 23514 gets the detail "needs migration 148".
+- `ingestTripwires()` now fails the run when `stats.insert_failed` is not empty, even when other rows were inserted.
+  - This closes the `inserted: 1, errors: 1, no tripwire` case.
+- Migration-first deploy is documented in two places:
+  - the migration's APPLY header;
+  - `docs/common-issues.md` ("Pardons ingest fails with 'row(s) could not be stored'").
+- Test: `pardon-fields.test.mjs`, "a refused insert writes a skip row and fails the run".
+  - Two skip rows are written and the tripwire fires.
+  - The company row's detail names migration 148, and the thrown error is reported too.
+
+**P2-2: the district check could report zero for an unfixed spelling.**
+- The final check now splits each value on `;` and requires every court to be an optional list label plus a court name with no digits.
+  - Codex's seed `1. Eastern Texas 2. District of Minnesota` is counted.
+  - So are `District of Alaska 2. Eastern Texas` and a bad second court.
+  - A PGlite case asserts the count is 3.
+- All 56 normalized district values on PROD and TEST pass the new check (one-off PGlite run).
+- New read-only preflight: `npm run pardons:preflight-148 -- test|prod` (`scripts/qa/pardons-148-preflight.mjs`).
+  - It reads through the Supabase CLI `--read-only`, so it needs no keys.
+  - It lists every district the normalizer would change that is not among the 34 fixes.
+  - It lists every 'person' row with a company name that is not among the 9 listed companies.
+  - It exits 1 when anything is listed.
+  - The test file reads the migration's lists through the same parser (`migration148Lists`).
+  - Run on November 29, 2026: TEST PASS (70 districts, 175 people), PROD PASS (72 districts, 174 people).
+
+**Tests:** qa:pardons-data-quality (10 + 18), qa:pardons-parser (23) and qa:smoke all pass.
+
+**Please probe:**
+- Does failing the run on any refused insert create a run that stays red forever? Example: a `uq_pardons_action` collision when DOJ re-punctuates a name, giving a new source_key with the same slug and date. Is red the right outcome there?
+- Can the per-court regex reject a real court name the normalizer produces? Check the "the" territories, "District of Columbia Superior Court", and military courts.
+- Does the preflight's CLI path and JSON parsing hold up?

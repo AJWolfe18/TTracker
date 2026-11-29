@@ -32,8 +32,14 @@
 --   D and E leave updated_at alone: they are spelling fixes, not record edits,
 --   and updated_at is the date on each pardon's share card.
 --
--- APPLY: paste the whole file into the Supabase SQL Editor, TEST first, then
--- PROD. Safe to run again: every step only touches rows that still need it.
+-- APPLY: first run `npm run pardons:preflight-148 -- test` (or prod). It is
+-- read-only and must PASS: it lists any district or company the lists below
+-- miss. Then paste the whole file into the Supabase SQL Editor, TEST first,
+-- then PROD. Apply it BEFORE the ADO-263 scraper code reaches that
+-- environment's branch: the new scraper writes 'organization', which the old
+-- CHECK refuses (the run then fails with an insert_failed row in the admin
+-- Failures tab naming migration 148, so nothing is lost silently).
+-- Safe to run again: every step only touches rows that still need it.
 -- One transaction; if anything errors, run ROLLBACK; alone before retrying.
 -- EXPECT (last statement): organizations = 9, people_with_company_names = 0,
 --   districts_not_court_names = 0, recheck_includes_organizations = true,
@@ -228,15 +234,20 @@ NOTIFY pgrst, 'reload schema';
 COMMIT;
 
 -- Read-only check: see EXPECT at the top. people_with_company_names uses the
--- company-name pattern of scripts/lib/pardon-fields.js.
+-- company-name pattern of scripts/lib/pardon-fields.js. districts_not_court_names
+-- checks every court of a row separately (split on ";"): each must be an optional
+-- list label ("1." or "1. and 2.") plus a court name with no digits in it, so a
+-- list that was never split ("1. Eastern Texas 2. District of ...") is counted.
 SELECT
   (SELECT count(*) FROM public.pardons WHERE recipient_type = 'organization')::int AS organizations,
   (SELECT count(*) FROM public.pardons
     WHERE recipient_type = 'person'
       AND trim(recipient_name) ~* '(^|[\s,])(inc|incorporated|llc|ltd|limited|corp|corporation|company|lp|llp|plc|pllc)\.?$')::int AS people_with_company_names,
-  (SELECT count(*) FROM public.pardons
-    WHERE conviction_district !~ '(District of |court-martial)'
-       OR conviction_district ~ '[a-z][0-9]+\.')::int                         AS districts_not_court_names,
+  (SELECT count(DISTINCT p.id)
+     FROM public.pardons p,
+          regexp_split_to_table(p.conviction_district, ';') AS court(item)
+    WHERE trim(court.item) !~ '^([0-9]+\.(\s*(,|and|&)\s*[0-9]+\.)*\s+)?(((Northern|Southern|Eastern|Western|Central|Middle) )?District of (the )?[A-Z][A-Za-z .]*|U\.S\. [A-Za-z ]+ court-martial)$'
+  )::int                                                                       AS districts_not_court_names,
   pg_get_functiondef('public.pardons_due_for_recheck(integer)'::regprocedure)
     LIKE '%''person'', ''organization''%'                                      AS recheck_includes_organizations,
   (SELECT max(length(recipient_slug)) FROM public.pardons)                     AS longest_slug;

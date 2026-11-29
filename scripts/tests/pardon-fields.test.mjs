@@ -3,22 +3,16 @@
 // Run: node scripts/tests/pardon-fields.test.mjs
 import assert from 'node:assert/strict';
 import { normalizeConvictionDistrict as normalize, recipientTypeForName, ORGANIZATION_SUFFIX } from '../lib/pardon-fields.js';
-import { parseDOJHtml } from '../ingest/doj-pardons-scraper.js';
+import { parseDOJHtml, insertPardons, ingestTripwires } from '../ingest/doj-pardons-scraper.js';
+import { REASONS } from '../lib/skip-reasons.js';
 import { migration, testRunner } from './fixtures/pglite.mjs';
+import { migration148Lists, preflight148 } from '../qa/pardons-148-preflight.mjs';
 
 const out = (s) => process.stdout.write(`${s}\n`);
 const { test, passed } = testRunner(out);
 
 const M148 = migration('148_pardons_data_quality.sql');
-const valuesBlock = (alias) => {
-  const end = M148.indexOf(`) AS ${alias}(`);
-  return M148.slice(M148.lastIndexOf('(VALUES', end), end);
-};
-const sqlString = (s) => (s === 'NULL' ? null : s.slice(1, -1).replace(/''/g, "'"));
-const pairs = (alias) => [...valuesBlock(alias).matchAll(/\(('(?:[^']|'')*'),\s*('(?:[^']|'')*'|NULL)\)/g)]
-  .map(([, a, b]) => [sqlString(a), sqlString(b)]);
-const FIXES = pairs('fix');
-const COMPANIES = pairs('company');
+const { fixes: FIXES, companies: COMPANIES } = migration148Lists(M148);
 
 await test('migration 148: every district fix is exactly what the normalizer gives', () => {
   assert.equal(FIXES.length, 34);
@@ -106,6 +100,51 @@ await test('scraper: a company row is an organization and its district is normal
   assert.equal(person.recipient_type, 'person');
   assert.equal(person.conviction_district, '1. Middle District of Tennessee; 2. District of Alaska');
   assert.equal(blank.conviction_district, null);
+});
+
+await test('scraper: a refused insert writes a skip row and fails the run; a company refused by the old CHECK names migration 148', async () => {
+  const writes = { pardons: [], pipeline_skips: [] };
+  // A database without migration 148: the old CHECK refuses 'organization'; one row throws.
+  const supabase = {
+    from(table) {
+      const q = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: null, error: null }) };
+      q.insert = (row) => {
+        if (table === 'pipeline_skips') { writes.pipeline_skips.push(row); return Promise.resolve({ error: null }); }
+        if (row.recipient_name === 'Throws') throw new Error('network down');
+        q.single = async () => (row.recipient_type === 'organization'
+          ? { data: null, error: { code: '23514', message: 'violates check constraint "pardons_recipient_type_check"' } }
+          : (writes.pardons.push(row), { data: { id: 1 }, error: null }));
+        return q;
+      };
+      return q;
+    },
+  };
+  const row = (name, type) => ({ recipient_name: name, recipient_type: type, clemency_type: 'pardon', pardon_date: '2026-07-03', source_system: 'doj_opa', source_key: name });
+  const stats = await insertPardons(supabase, [row('Jane Roe', 'person'), row('Diesel Freak LLC', 'organization'), row('Throws', 'person')]);
+  assert.equal(stats.inserted, 1);
+  assert.equal(stats.errors, 2);
+  assert.deepEqual(writes.pipeline_skips.map((s) => [s.reason, s.metadata.recipient_name]),
+    [[REASONS.INSERT_FAILED, 'Diesel Freak LLC'], [REASONS.INSERT_FAILED, 'Throws']]);
+  assert.match(writes.pipeline_skips[0].metadata.detail, /needs migration 148/);
+  const trips = ingestTripwires(stats);
+  assert.equal(trips.length, 1);
+  assert.match(trips[0], /2 row\(s\) could not be stored.*Diesel Freak LLC \(needs migration 148.*Throws \(network down\)/);
+});
+
+await test('preflight: lists districts and companies migration 148 would miss, and nothing else', () => {
+  const clean = preflight148({
+    districts: ['Southern Florida', 'District of Idaho', 'N/A', 'Army'],
+    people: [{ source_key: '8a0f9dfada56e53a', recipient_name: 'HDR Global Trading Limited' }, { source_key: 'k1', recipient_name: 'Jane Roe' }],
+  });
+  assert.deepEqual(clean, { uncoveredDistricts: [], uncoveredCompanies: [] });
+  const missing = preflight148({
+    districts: ['1. Eastern Texas 2. District of Minnesota', 'Northern Alaska'],
+    people: [{ id: 7, source_key: 'new', recipient_name: 'New Trucking LLC' }],
+  });
+  assert.deepEqual(missing.uncoveredDistricts, [
+    { value: '1. Eastern Texas 2. District of Minnesota', normalized: '1. Eastern District of Texas; 2. District of Minnesota' },
+  ]); // "Northern Alaska" is kept as written by the normalizer, so the SQL check flags it instead
+  assert.deepEqual(missing.uncoveredCompanies.map((c) => c.recipient_name), ['New Trucking LLC']);
 });
 
 await test('migration 148: the final check uses the same company-name pattern', () => {

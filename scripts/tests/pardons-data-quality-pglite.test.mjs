@@ -143,6 +143,14 @@ for (const [label, ids] of [['PROD-shaped', [39, 43, 141, 36, 94, 20, 50, 900]],
     assert.deepEqual(await snapshot(), before);
     assert.equal(again.organizations, final.organizations + 1); // + 'Fine Co LLC' from the CHECK test
   });
+  await test('the final check counts a district the lists missed, court by court (Codex round 1)', async () => {
+    await db.exec(`insert into public.pardons(recipient_name, pardon_date, clemency_type, conviction_district) values
+      ('Unsplit list', '2026-03-03', 'pardon', '1. Eastern Texas 2. District of Minnesota'),
+      ('Court then junk', '2026-03-03', 'pardon', 'District of Alaska 2. Eastern Texas'),
+      ('Second court bad', '2026-03-03', 'pardon', '1. Southern District of Ohio; 2. Northern Alaska')`);
+    const check = (await db.exec(M148)).at(-1).rows[0];
+    assert.equal(check.districts_not_court_names, 3);
+  });
   await db.close();
 }
 

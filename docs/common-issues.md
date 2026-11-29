@@ -620,6 +620,13 @@ only when no insert failed and every row on the newest DOJ date was held or is a
 logs "held for a warrant retry" and stays green (code review on PRs #161 and #163, October 1, 2026). `npm run ingest:pardons -- --dry-run` prints the per-date type split,
 and the ingest never overwrites existing rows, so a wrong stored type needs guarded SQL, not a re-run.
 
+### Pardons ingest fails with "row(s) could not be stored"
+Since ADO-263 every refused insert writes an `insert_failed` row (admin → Failures tab, pipeline
+`pardons_ingest`) and fails the run, instead of being logged and skipped. A company row whose detail
+says "needs migration 148" means that database does not allow `recipient_type = 'organization'` yet:
+apply migration 148 (after `npm run pardons:preflight-148 -- <env>` passes), then re-run the ingest.
+Any other detail is the database's own error for that row.
+
 ### Executive orders: the "Signed" date on the site is wrong
 `executive_orders.date` is the Federal Register SIGNING date (the site labels it Signed) and is mapped by
 `scripts/lib/eo-dates.js`. The tracker once stored `publication_date` there (1 to 11 days late) and the

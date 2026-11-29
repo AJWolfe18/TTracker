@@ -28,7 +28,7 @@ export const PIPELINES = Object.freeze({
   ENTITY_EXTRACTION:  'entity_extraction',  // scripts/enrichment/extract-article-entities-inline.js — parse/API errors
   ENTITY_AGGREGATION: 'entity_aggregation', // scripts/aggregate-story-entities.js — no entities, empty articles
   STORY_ENRICHMENT:   'story_enrichment',   // scripts/enrichment/enrich-stories-inline.js — no-articles failure
-  PARDONS_INGEST:     'pardons_ingest',     // scripts/ingest/doj-pardons-scraper.js — staleness tripwire, header parse drift, untyped mixed-section rows
+  PARDONS_INGEST:     'pardons_ingest',     // scripts/ingest/doj-pardons-scraper.js — staleness tripwire, header parse drift, untyped mixed-section rows, refused inserts
   FRONT_ASSIGNMENT:   'front_assignment',   // front assignment agent declined a candidate (ADO-582) or the sweep RPC failed (ADO-581)
   FRONT_UPDATE_DRAFT: 'front_update_draft', // fronts update drafter (ADO-546/Wave 2) — declined to draft an update
   TRACKER_REFRESH:    'tracker_refresh',    // scripts/maintenance/refresh-tracker.js — main_line/tally refresh failed (ADO-570)
@@ -56,6 +56,7 @@ export const REASONS = Object.freeze({
   SWEEP_FAILED:          'sweep_failed',          // assign_fronts_sweep() RPC errored; no assignments made this cycle (ADO-581)
   AGENT_DECLINED:        'agent_declined',        // front assignment agent judged a candidate and declined; metadata.front + rationale (ADO-582)
   CLEMENCY_TYPE_UNKNOWN: 'clemency_type_unknown', // DOJ mixed pardon/commutation section row whose warrant named no type; inserted as 'pardon' (ADO-590)
+  INSERT_FAILED:         'insert_failed',         // DOJ pardon row the database refused (or the insert threw); the run fails. A company row refused by a CHECK = migration 148 missing (ADO-263)
   MALFORMED_DECIDED_AT:  'malformed_decided_at',  // SCOTUS cluster date_filed missing, invalid, before the run's since date or in the future (ADO-493)
   OLDER_DECISION:        'older_decision',        // SCOTUS cluster is an earlier decision on a docket whose row already holds a later one (ADO-603)
   ALREADY_LABELED:       'already_labeled',       // label backfill: story got an agent or human action label after the page was read; kept (ADO-594)

@@ -59,7 +59,8 @@
     "verify:prod": "node scripts/qa/verify-prod.mjs",
     "qa:eo-anon-read": "node scripts/tests/eo-anon-read-pglite.test.mjs",
     "qa:feed-compliance": "node scripts/tests/feed-compliance-rules-pglite.test.mjs",
-    "qa:pardons-data-quality": "node scripts/tests/pardon-fields.test.mjs && node scripts/tests/pardons-data-quality-pglite.test.mjs"
+    "qa:pardons-data-quality": "node scripts/tests/pardon-fields.test.mjs && node scripts/tests/pardons-data-quality-pglite.test.mjs",
+    "pardons:preflight-148": "node scripts/qa/pardons-148-preflight.mjs"
   },
   "dependencies": {
     "@mozilla/readability": "0.6.0",
