@@ -40,7 +40,7 @@
     "qa:scotus-dates": "node scripts/tests/scotus-decided-at-guard.test.mjs",
     "qa:scotus-refetch": "node scripts/tests/scotus-refetch-guard.test.mjs",
     "qa:scotus-admin-reason": "node scripts/tests/admin-scotus-reason.test.mjs",
-    "qa:admin-bulk-combine": "node scripts/tests/admin-bulk-combine.test.mjs",
+    "qa:admin-bulk-combine": "node scripts/tests/admin-bulk-combine.test.mjs && node scripts/tests/admin-judge-bulk-merge.test.mjs",
     "qa:eo-dates": "node scripts/tests/eo-signing-date.test.mjs",
     "qa:ingest-health": "node scripts/tests/ingest-health.test.mjs",
     "qa:feed-health": "node scripts/tests/feed-health.test.mjs",

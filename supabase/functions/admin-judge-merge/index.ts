@@ -13,8 +13,9 @@
 // tombstoned into the other (agent-sourced log rows don't guarantee which column was the loser)
 // and reverses that merge via the unmerge_story RPC (migration 105).
 //
-//   via:         optional 'stories_combine' (ADO-60: the Stories tab Combine dialog) — only changes the
-//                judge-log rationale text; the merge path is identical to the Judge tab's.
+//   via:         optional 'stories_combine' (ADO-60: the Stories tab Combine dialog) or 'judge_bulk'
+//                (ADO-656: the Judge tab's "Merge selected"). It changes the judge-log rationale text and
+//                skips the per-merge Tracker refresh; the merge path is identical to a single Judge merge.
 //
 // preview response: { ok, survivor: {...}, loser: {...}, warnings: [...], fronts_checked }
 //   (each story also carries article_count = article_story rows, and front = {event_id,name}|null)
@@ -22,8 +23,8 @@
 // unmerge response: { ok, reason?, run_id, loser_id?, survivor_id?, articles_restored?, refresh_error? }
 // refresh response: { ok, refresh_error? }   (no story ids needed)
 // After an executed merge/unmerge, refresh_tracker_derived() runs (best-effort) so the Tracker
-// main line and masthead tally don't wait for the next pipeline run. Merges sent with
-// via='stories_combine' skip it; the Combine dialog sends one 'refresh' after the whole batch.
+// main line and masthead tally don't wait for the next pipeline run. Merges sent with a via
+// (a batch) skip it; the batch sends one 'refresh' when it is done.
 //   (the 'unmerge' judge-log row is written atomically by the unmerge_story RPC — migration 107)
 // dismiss response: { ok, run_id }
 //
@@ -94,9 +95,11 @@ Deno.serve(async (req) => {
     const action = String(body.action || '').trim()
     const survivorId = parseStoryId(body.survivor_id)
     const loserId = parseStoryId(body.loser_id)
-    // Which admin screen asked. ADO-60: the Stories tab Combine loops 'merge' per story; it changes the
-    // judge-log rationale text, and skips the per-merge Tracker refresh (Combine sends one 'refresh' at the end).
+    // Which admin screen asked. ADO-60/656: the Stories tab Combine and the Judge tab "Merge selected" loop
+    // 'merge' per pair; via changes the judge-log rationale text, and a batch skips the per-merge Tracker
+    // refresh (it sends one 'refresh' at the end).
     const fromStoriesCombine = body.via === 'stories_combine'
+    const inBatch = fromStoriesCombine || body.via === 'judge_bulk'
 
     if (action !== 'preview' && action !== 'merge' && action !== 'unmerge' && action !== 'dismiss' && action !== 'refresh') {
       return jsonResponse({ error: "action must be 'preview', 'merge', 'unmerge', 'dismiss' or 'refresh'" }, 400)
@@ -288,7 +291,7 @@ Deno.serve(async (req) => {
       verdict: 'merge',
       rationale: fromStoriesCombine
         ? `Manual merge via admin Stories tab (Combine): #${loserId} merged into #${survivorId}`
-        : `Manual merge via admin Judge tab: #${loserId} merged into #${survivorId}`,
+        : `Manual merge via admin Judge tab${inBatch ? ' (Merge selected)' : ''}: #${loserId} merged into #${survivorId}`,
       merged: true,
       dry_run: false,
       run_id: runId
@@ -297,8 +300,8 @@ Deno.serve(async (req) => {
       console.error('clustering_judge_log insert failed (merge already executed):', logError.message)
     }
 
-    // A Combine batch refreshes once at the end (action 'refresh'), not once per story.
-    const refreshError = fromStoriesCombine ? undefined : await refreshTracker(supabase)
+    // A batch refreshes once at the end (action 'refresh'), not once per merge.
+    const refreshError = inBatch ? undefined : await refreshTracker(supabase)
 
     return jsonResponse({
       ...result,

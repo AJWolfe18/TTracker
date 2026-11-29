@@ -1850,7 +1850,192 @@
                 text: `Failed: ${mergeReasonText(result.reason)}${result.survivor_points_to ? ` (#${result.survivor_points_to})` : ''}`
             };
         }
+        const MERGE_RESULT_COLOR = { merged: '#4ade80', already: '#94a3b8', skipped: '#94a3b8', failed: '#f87171' };
+
+        // ADO-656: the merge runner shared by the Stories tab Combine and the Judge tab "Merge selected".
+        // One audited admin-judge-merge 'merge' call per job, strictly one after another, so pairs that share
+        // a story never race. A failure never stops the rest. jobs: [{ key, survivorId, loserId }].
+        // via ('stories_combine' | 'judge_bulk') tells admin-judge-merge which screen asked and makes it skip its
+        // per-merge Tracker refresh; the runner sends one 'refresh' after the batch instead.
+        // runExclusive(storyIds, task) holds back anything else touching the same stories while one merge
+        // attempt runs (see createStoryLock); the default just runs the task.
+        // followMergedKeeper: see mergeOneJob. The Judge tab turns it on; Combine reports a merged keeper as failed.
+        async function runMergeJobs(jobs, opts) {
+            const { invokeMerge, via, onResult } = opts;
+            const results = [];
+            for (const job of jobs) {
+                const row = await mergeOneJob(job, opts);
+                results.push(row);
+                onResult?.(row);
+            }
+            if (via && results.some(r => r.kind === 'merged')) {
+                try { await invokeMerge({ action: 'refresh' }); } catch (_) { /* the next pipeline run refreshes anyway */ }
+            }
+            return results;
+        }
+
+        // One merge job. With followMergedKeeper, if the story to keep was itself merged away (an earlier pair,
+        // A+B then B+C), the server's survivor_is_merged reply is followed to the story it went into and the merge
+        // retried there, so a chain of pairs ends as one story. Each attempt takes the lock on the two stories it
+        // actually touches. A reply lost to a timeout is re-checked before it is called a failure.
+        async function mergeOneJob({ key, survivorId, loserId }, { invokeMerge, via, runExclusive = (ids, task) => task(), onStart, followMergedKeeper = false }) {
+            let target = survivorId;
+            let started = false;
+            const tried = new Set([survivorId]); // stops a (corrupt) loop of tombstones pointing at each other
+            const finish = (row) => ({
+                ...row,
+                text: target === survivorId ? row.text : `#${survivorId} was already merged into #${target}, so this went there: ${row.text}`,
+                key, survivorId: target, loserId
+            });
+            const attempt = async () => {
+                if (!started) { started = true; onStart?.({ key, survivorId, loserId }); }
+                try {
+                    return { reply: await invokeMerge({ action: 'merge', survivor_id: target, loser_id: loserId, ...(via ? { via } : {}) }) };
+                } catch (err) {
+                    try {
+                        const check = await invokeMerge({ action: 'preview', survivor_id: target, loser_id: loserId });
+                        if (check?.loser?.merged_into_story_id === target) {
+                            return { row: { id: loserId, kind: 'merged', text: 'Merged (the reply was lost, but the story is now part of the keeper)' } };
+                        }
+                    } catch (_) { /* keep the original failure */ }
+                    return { row: classifyMergeResult(loserId, null, err.message) };
+                }
+            };
+            for (;;) {
+                const { reply, row } = await runExclusive([target, loserId], attempt);
+                if (row) return finish(row);
+                const next = reply && reply.ok === false && reply.reason === 'survivor_is_merged' ? reply.survivor_points_to : null;
+                if (next != null && next === loserId) {
+                    // The story to keep already sits inside the one to absorb: the pair is one story already.
+                    return finish({ id: loserId, kind: 'already', text: `Already merged: #${target} is part of #${loserId} — nothing to do` });
+                }
+                if (followMergedKeeper && next && !tried.has(next)) {
+                    tried.add(next);
+                    target = next;
+                    continue;
+                }
+                return finish(classifyMergeResult(loserId, reply));
+            }
+        }
+
+        // ADO-656: per-story lock for the Judge tab. lock(storyIds, task) runs task once every earlier task that
+        // touches any of those stories has finished; tasks on unrelated stories run side by side.
+        function createStoryLock() {
+            const tails = new Map(); // story id -> promise that settles when the last task on it is done
+            return (ids, task) => {
+                const keys = [...new Set(ids)];
+                const run = Promise.all(keys.map(id => tails.get(id))).then(task);
+                const settled = run.then(() => {}, () => {});
+                keys.forEach(id => tails.set(id, settled));
+                settled.then(() => keys.forEach(id => { if (tails.get(id) === settled) tails.delete(id); }));
+                return run;
+            };
+        }
+
+        // ADO-656: what the Judge tab's "Merge selected" confirm list shows, assuming each pair goes through.
+        // pairs: [{ key, survivorId, loserId }] in run order; storiesById: fresh preview data
+        // ({ id, primary_headline, article_count, merged_into_story_id, front }, missing ids absent).
+        // Each item: { ...pair, target, articles, kind: 'merge' | 'nothing' | 'missing', notes: [] }.
+        function buildPairPlan(pairs, storiesById) {
+            const into = new Map();   // story id -> story it is (or by then will be) merged into
+            const counts = new Map(); // story id -> article count once the earlier pairs have run
+            for (const s of Object.values(storiesById)) {
+                if (s.merged_into_story_id != null) into.set(s.id, s.merged_into_story_id);
+                counts.set(s.id, s.article_count ?? 0);
+            }
+            const follow = (id) => {
+                const seen = new Set();
+                while (into.has(id) && !seen.has(id)) { seen.add(id); id = into.get(id); }
+                return id;
+            };
+            return pairs.map(pair => {
+                const { survivorId, loserId } = pair;
+                const missing = [survivorId, loserId].filter(id => !storiesById[id]);
+                if (missing.length) {
+                    return { ...pair, target: survivorId, articles: 0, kind: 'missing', notes: [`#${missing.join(' and #')} not found, so this pair will fail`] };
+                }
+                const target = follow(survivorId);
+                const loserNow = follow(loserId);
+                if (loserNow === target) {
+                    return { ...pair, target, articles: 0, kind: 'nothing', notes: [`#${loserId} is already part of #${target}, nothing to do`] };
+                }
+                if (loserNow !== loserId) {
+                    return { ...pair, target, articles: 0, kind: 'nothing', notes: [`#${loserId} is already merged into #${loserNow}, nothing to do`] };
+                }
+                const notes = [];
+                if (target !== survivorId) notes.push(`#${survivorId} will already be part of #${target}, so #${loserId} goes into #${target}`);
+                const loser = storiesById[loserId];
+                const kept = storiesById[target];
+                if (loser.front && (!kept?.front || kept.front.event_id !== loser.front.event_id)) {
+                    notes.push(`#${loserId} is on the front "${loser.front.name}"; merging does not move front membership.`);
+                }
+                const articles = counts.get(loserId) ?? 0;
+                counts.set(target, (counts.get(target) ?? 0) + articles);
+                counts.set(loserId, 0);
+                into.set(loserId, target);
+                return { ...pair, target, articles, kind: 'merge', notes };
+            });
+        }
         // bulkCombine:end
+
+        // One admin-judge-merge call, with the server's error detail when it sends one. Shared by the
+        // Stories tab Combine and the Judge tab.
+        // A call that never answers becomes an error after 90 seconds, so a stuck request can't hold the
+        // Judge tab's story lock (and every row queued behind it) forever.
+        async function invokeAdminJudgeMerge(supabase, password, body) {
+            let timer;
+            const noReply = new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('No reply after 90 seconds')), 90000);
+            });
+            const { data, error: fnError } = await Promise.race([
+                supabase.functions.invoke('admin-judge-merge', { headers: { 'x-admin-password': password }, body }),
+                noReply
+            ]).finally(() => clearTimeout(timer));
+            if (fnError) {
+                let detail = fnError.message;
+                try {
+                    const errBody = fnError.context ? await fnError.context.json() : data;
+                    if (errBody?.detail || errBody?.error) detail = errBody.detail || errBody.error;
+                } catch (_) {}
+                throw new Error(detail || 'Request failed');
+            }
+            return data;
+        }
+
+        // Fresh status, article count and front for every story in pairs ([[keepId, absorbId], ...]): one
+        // admin-judge-merge 'preview' per pair, 5 at a time. Shared by the Combine dialog and the Judge confirm.
+        async function loadMergePreviews(supabase, password, pairs) {
+            const byId = {};
+            let frontsChecked = true;
+            for (let i = 0; i < pairs.length; i += 5) {
+                const replies = await Promise.all(pairs.slice(i, i + 5).map(([survivorId, loserId]) =>
+                    invokeAdminJudgeMerge(supabase, password, { action: 'preview', survivor_id: survivorId, loser_id: loserId })
+                ));
+                for (const reply of replies) {
+                    if (reply?.survivor) byId[reply.survivor.id] = reply.survivor;
+                    if (reply?.loser) byId[reply.loser.id] = reply.loser;
+                    if (reply?.fronts_checked !== true) frontsChecked = false;
+                }
+            }
+            return { byId, frontsChecked };
+        }
+
+        // ADO-656: one lock for the whole page. Every admin-judge-merge write (Judge rows, the Manual Merge card,
+        // unmerge, Stories tab Combine) takes it, so writes that share a story run one after another, even if
+        // the Judge tab is left and reopened while a batch is still running.
+        const judgeStoryLock = createStoryLock();
+
+        // ADO-656: the Judge rows' background work, page-wide like the lock, so a Judge tab reopened mid-batch
+        // still shows which rows are queued or merging. status: row id -> { kind, text }.
+        const judgeRowWork = {
+            inFlight: new Set(), // row ids queued or running (sync double-click guard)
+            status: {},
+            listeners: new Set(),
+            update(change) {
+                this.status = change(this.status);
+                this.listeners.forEach(fn => fn(this.status));
+            }
+        };
 
         // ADO-60: "Combine" dialog — merge several duplicate stories into one, through the same audited
         // admin-judge-merge 'merge' action the Judge tab uses (one call per story, so each merge is logged
@@ -1864,42 +2049,18 @@
             const [results, setResults] = useState(null);   // null until Combine starts
             const busyRef = useRef(false);                  // sync double-click guard (state updates are async)
 
-            const invokeMerge = async (body) => {
-                const { data, error: fnError } = await supabase.functions.invoke('admin-judge-merge', {
-                    headers: { 'x-admin-password': password },
-                    body
-                });
-                if (fnError) {
-                    let detail = fnError.message;
-                    try {
-                        const errBody = fnError.context ? await fnError.context.json() : data;
-                        if (errBody?.detail || errBody?.error) detail = errBody.detail || errBody.error;
-                    } catch (_) {}
-                    throw new Error(detail || 'Request failed');
-                }
-                return data;
-            };
+            const invokeMerge = (body) => invokeAdminJudgeMerge(supabase, password, body);
 
             // One preview per extra story, anchored on the first: each reply carries both stories,
             // so N-1 calls give fresh status, article count and front for all N.
             const loadInfo = useCallback(async () => {
                 setLoadError(null);
                 setInfo(null);
-                const ids = stories.map(s => s.id);
-                const anchor = ids[0];
-                const byId = {};
-                let checked = true;
+                const anchor = stories[0].id;
+                let byId;
+                let checked;
                 try {
-                    const others = ids.slice(1);
-                    for (let i = 0; i < others.length; i += 5) {
-                        const chunk = others.slice(i, i + 5);
-                        const replies = await Promise.all(chunk.map(id => invokeMerge({ action: 'preview', survivor_id: anchor, loser_id: id })));
-                        replies.forEach((r) => {
-                            if (r?.survivor) byId[r.survivor.id] = r.survivor;
-                            if (r?.loser) byId[r.loser.id] = r.loser;
-                            if (r?.fronts_checked !== true) checked = false;
-                        });
-                    }
+                    ({ byId, frontsChecked: checked } = await loadMergePreviews(supabase, password, stories.slice(1).map(s => [anchor, s.id])));
                 } catch (err) {
                     setLoadError(err.message);
                     return;
@@ -1936,32 +2097,14 @@
                 setRunning(true);
                 const out = [];
                 setResults([]);
-                // Sequential on purpose: each merge locks the keeper row, and a failure on one story
-                // must not stop the rest. Every reply is shown as it lands.
-                for (const s of plan.toMerge) {
-                    let row;
-                    try {
-                        const r = await invokeMerge({ action: 'merge', survivor_id: plan.keeper.id, loser_id: s.id, via: 'stories_combine' });
-                        row = classifyMergeResult(s.id, r);
-                    } catch (err) {
-                        row = classifyMergeResult(s.id, null, err.message);
-                        // A timeout or dropped reply can land after the merge committed: re-check before calling it failed.
-                        try {
-                            const check = await invokeMerge({ action: 'preview', survivor_id: plan.keeper.id, loser_id: s.id });
-                            if (check?.loser?.merged_into_story_id === plan.keeper.id) {
-                                row = { id: s.id, kind: 'merged', text: 'Merged (the reply was lost, but the story is now part of the keeper)' };
-                            }
-                        } catch (_) { /* keep the original failure */ }
-                    }
-                    out.push(row);
-                    setResults([...out]);
-                }
+                // The shared runner (also the Judge tab's "Merge selected"): one merge at a time, a failure
+                // on one story does not stop the rest, every reply is shown as it lands, and one Tracker refresh follows the batch.
+                await runMergeJobs(
+                    plan.toMerge.map(s => ({ key: s.id, survivorId: plan.keeper.id, loserId: s.id })),
+                    { invokeMerge, via: 'stories_combine', runExclusive: judgeStoryLock, onResult: (row) => { out.push(row); setResults([...out]); } }
+                );
                 for (const sk of plan.skipped) out.push({ id: sk.id, kind: 'skipped', text: sk.text });
                 setResults([...out]);
-                // One Tracker refresh for the whole batch (merges sent with via='stories_combine' skip their own).
-                if (out.some(r => r.kind === 'merged')) {
-                    try { await invokeMerge({ action: 'refresh' }); } catch (_) { /* the next pipeline run refreshes anyway */ }
-                }
                 busyRef.current = false;
                 setRunning(false);
                 onFinished(plan.keeper.id, out);
@@ -1969,7 +2112,6 @@
 
             const headlineOf = (id) => (info || stories).find(s => s.id === id)?.primary_headline || '(No headline)';
             const fmtWhen = (iso) => iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '-';
-            const RESULT_COLOR = { merged: '#4ade80', already: '#94a3b8', skipped: '#94a3b8', failed: '#f87171' };
             const counts = (results || []).reduce((c, r) => { c[r.kind] = (c[r.kind] || 0) + 1; return c; }, {});
             const doneCount = (results || []).filter(r => r.kind !== 'skipped').length;
 
@@ -2060,7 +2202,7 @@
                                             <div key={r.id} className="combine-row" style={{ cursor: 'default' }}>
                                                 <div className="combine-row-text">
                                                     <div className="combine-row-headline"><span className="combine-id">#{r.id}</span> {headlineOf(r.id)}</div>
-                                                    <div className="combine-row-meta" style={{ color: RESULT_COLOR[r.kind] }}>{r.text}</div>
+                                                    <div className="combine-row-meta" style={{ color: MERGE_RESULT_COLOR[r.kind] }}>{r.text}</div>
                                                 </div>
                                             </div>
                                         ))}
@@ -7944,6 +8086,118 @@
         }
         // ===================== end Fronts tab =====================
 
+        // ADO-656: the one confirm step for the Judge tab's ticked pairs (and a single row's merge…). Lists every
+        // pair (kept story, absorbed story, articles moving), each swappable. Confirm closes it straight away: the
+        // merges run in the background and each row in the list shows its own result.
+        function JudgeMergeConfirmModal({ rows, password, supabase, onClose, onConfirm }) {
+            const [storiesById, setStoriesById] = useState(null); // fresh preview data, by story id
+            const [frontsChecked, setFrontsChecked] = useState(true);
+            const [loadError, setLoadError] = useState(null);
+            const [swapped, setSwapped] = useState(() => new Set()); // row ids whose keep/absorb is flipped
+
+            const loadInfo = useCallback(async () => {
+                setLoadError(null);
+                setStoriesById(null);
+                try {
+                    const { byId, frontsChecked: checked } = await loadMergePreviews(supabase, password, rows.map(r => [r.story_id_a, r.story_id_b]));
+                    // Older admin-judge-merge has no article_count: source_count is the closest stand-in.
+                    for (const s of Object.values(byId)) s.article_count = s.article_count ?? s.source_count ?? 0;
+                    setFrontsChecked(checked);
+                    setStoriesById(byId);
+                } catch (err) {
+                    setLoadError(err.message);
+                }
+            }, [rows, password, supabase]);
+
+            useEffect(() => { loadInfo(); }, [loadInfo]);
+
+            const closeRef = useRef(onClose);
+            closeRef.current = onClose;
+            useEffect(() => {
+                const onKey = (e) => { if (e.key === 'Escape') closeRef.current(); };
+                window.addEventListener('keydown', onKey);
+                return () => window.removeEventListener('keydown', onKey);
+            }, []);
+
+            const pairs = useMemo(() => rows.map(r => (swapped.has(r.id)
+                ? { key: r.id, survivorId: r.story_id_b, loserId: r.story_id_a }
+                : { key: r.id, survivorId: r.story_id_a, loserId: r.story_id_b })), [rows, swapped]);
+            const plan = useMemo(() => (storiesById ? buildPairPlan(pairs, storiesById) : null), [pairs, storiesById]);
+
+            const toggleSwap = (id) => setSwapped(prev => {
+                const next = new Set(prev);
+                if (next.has(id)) next.delete(id); else next.add(id);
+                return next;
+            });
+            const listHeadlines = useMemo(() => {
+                const out = {};
+                for (const r of rows) { out[r.story_id_a] = r.headline_a; out[r.story_id_b] = r.headline_b; }
+                return out;
+            }, [rows]);
+            const headlineOf = (id) => storiesById?.[id]?.primary_headline || listHeadlines[id] || '';
+            const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+            return (
+                <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+                    <div className="modal-content">
+                        <div className="modal-header">
+                            <h3 className="modal-title">Merge {plural(rows.length, 'pair')}</h3>
+                            <button className="modal-close" onClick={onClose} aria-label="Close">×</button>
+                        </div>
+                        <div className="modal-body">
+                            {loadError && (
+                                <div className="error-banner">
+                                    <strong>Couldn't load these stories:</strong> {loadError}{' '}
+                                    <button className="btn-icon" onClick={loadInfo}>Try again</button>
+                                </div>
+                            )}
+                            {!plan && !loadError && (
+                                <div className="loading"><div className="spinner"></div>Checking the stories...</div>
+                            )}
+                            {plan && (
+                                <>
+                                    <div className="combine-hint">
+                                        Each <span style={{ color: '#f87171' }}>absorbed</span> story's articles move into the <span style={{ color: '#4ade80' }}>kept</span> one, and it becomes a redirect. The pairs run top to bottom in the background; each row in the list shows its result. Every merge is logged and can be undone with <strong>unmerge</strong> (All verdicts).
+                                    </div>
+                                    <div className="combine-list">
+                                        {plan.map(p => (
+                                            <div key={p.key} className={`combine-row${p.kind === 'merge' ? '' : ' is-gone'}`} style={{ cursor: 'default' }}>
+                                                <div className="combine-row-text">
+                                                    <div className="combine-row-headline">
+                                                        <strong style={{ color: '#4ade80' }}>Keep</strong> <span className="combine-id">#{p.target}</span> {headlineOf(p.target)}
+                                                    </div>
+                                                    <div className="combine-row-headline" style={{ marginTop: '4px' }}>
+                                                        <strong style={{ color: '#f87171' }}>Absorb</strong> <span className="combine-id">#{p.loserId}</span> {headlineOf(p.loserId)}
+                                                    </div>
+                                                    <div className="combine-row-meta">
+                                                        {p.kind === 'merge' && <div>{plural(p.articles, 'article')} move</div>}
+                                                        {p.notes.map(n => <div key={n} style={{ color: '#fbbf24' }}>{n}</div>)}
+                                                    </div>
+                                                </div>
+                                                <button className="judge-row-btn" onClick={() => toggleSwap(p.key)} title="Swap which story is kept"
+                                                    style={{ background: '#374151', color: '#e5e7eb', flexShrink: 0 }}>
+                                                    ⇄ Swap
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    {!frontsChecked && (
+                                        <div className="combine-box combine-box-warn">Couldn't check the article counts and fronts (the admin-judge-merge function may need redeploying), so the counts above are approximate. Merging never moves front membership.</div>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                        <div className="modal-footer">
+                            <button className="btn-secondary" onClick={onClose}>Cancel</button>
+                            <button className="btn-danger" onClick={() => onConfirm(pairs)} disabled={!plan}>
+                                Merge {plural(rows.length, 'pair')}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
         // JudgeTab Component — Clustering Judge verdict observability (ADO-533)
         // Mirrors SkipsTab: password-gated edge function (admin-judge-log, service_role), no anon exposure.
         function JudgeTab({ password, supabase, onReviewChanged }) {
@@ -7969,6 +8223,18 @@
             const [showMergeModal, setShowMergeModal] = useState(false);
             const [unmergeRow, setUnmergeRow] = useState(null);
             const manualBusyRef = useRef(false);
+
+            // ADO-656: tick boxes + background merges/dismisses on the list rows. A row being worked on is
+            // locked on its own; the rest stay clickable, and the list is not reloaded under the cursor (↻ does).
+            // Pairs sharing a story run one after another through judgeStoryLock; row statuses live in judgeRowWork
+            // (both page-wide) and this tab mirrors them.
+            const [selected, setSelected] = useState(() => new Set()); // ticked row ids
+            const [rowStatus, setRowStatus] = useState(() => judgeRowWork.status);
+            const [confirmRows, setConfirmRows] = useState(null);      // rows in the open merge confirm
+            useEffect(() => {
+                judgeRowWork.listeners.add(setRowStatus);
+                return () => { judgeRowWork.listeners.delete(setRowStatus); };
+            }, []);
 
             const TIME_RANGES = [
                 { label: '24h', value: 24 },
@@ -8054,15 +8320,9 @@
                 setManualBusy(true);
                 setManualError(null);
                 try {
-                    const { data: result, error: fnError } = await supabase.functions.invoke(
-                        'admin-judge-merge',
-                        {
-                            headers: { 'x-admin-password': password },
-                            body: { action, survivor_id: survivorId, loser_id: loserId }
-                        }
-                    );
-                    if (fnError) throw new Error(fnError.message || 'Request failed');
-                    return result;
+                    const call = () => invokeAdminJudgeMerge(supabase, password, { action, survivor_id: survivorId, loser_id: loserId });
+                    // Writes wait for any background row work on the same stories (ADO-656); a preview does not.
+                    return await (action === 'preview' ? call() : judgeStoryLock([survivorId, loserId], call));
                 } catch (err) {
                     setManualError(err.message);
                     return null;
@@ -8073,7 +8333,7 @@
             };
 
             // Fetches the two stories and opens the confirm popup. survivorVal/loserVal are passed
-            // explicitly (not read from state) so prefillManual can open it in the same tick.
+            // explicitly (not read from state) so swapManualIds can re-open it in the same tick.
             const openMergeModal = async (survivorVal, loserVal) => {
                 const ids = validateManualIds(survivorVal, loserVal);
                 if (ids.error) {
@@ -8133,14 +8393,6 @@
                 }
             };
 
-            const prefillManual = (row) => {
-                setManualSurvivor(String(row.story_id_a));
-                setManualLoser(String(row.story_id_b));
-                setManualResult(null);
-                setManualError(null);
-                openMergeModal(row.story_id_a, row.story_id_b);
-            };
-
             const handleUnmerge = async () => {
                 if (manualBusyRef.current || !unmergeRow) return;
                 const row = unmergeRow;
@@ -8157,18 +8409,94 @@
 
             // Dismiss = "keep these separate": logs a manual 'keep' verdict (no story changes).
             // The Judge treats it as settled, so the pair only comes back if a new article joins either story.
+            // Runs in the background like a merge: only this row is locked, and it reports inline.
             const handleDismiss = async (row) => {
-                if (manualBusyRef.current) return;
-                setManualError(null);
-                setManualResult(null);
-                const result = await callJudgeMerge('dismiss', row.story_id_a, row.story_id_b);
-                if (!result) return; // error already shown
-                if (result.ok) {
-                    setManualResult(`Dismissed — #${row.story_id_a} and #${row.story_id_b} stay separate. The Judge won't raise this pair again unless a new article joins either story.`);
-                    refreshAfterAction();
-                } else {
-                    setManualError(`Dismiss not executed: ${result.reason || 'unknown reason'}`);
+                if (judgeRowWork.inFlight.has(row.id)) return;
+                startRows([row.id], 'running', 'Dismissing…');
+                let status;
+                try {
+                    const result = await judgeStoryLock([row.story_id_a, row.story_id_b], () =>
+                        invokeAdminJudgeMerge(supabase, password, { action: 'dismiss', survivor_id: row.story_id_a, loser_id: row.story_id_b }));
+                    status = result?.ok
+                        ? { kind: 'dismissed', text: 'Dismissed: they stay separate. The Judge won\'t raise this pair again unless a new article joins either story.' }
+                        : { kind: 'failed', text: `Dismiss failed: ${mergeReasonText(result?.reason)}` };
+                } catch (err) {
+                    status = { kind: 'failed', text: `Dismiss failed: ${err.message}` };
                 }
+                finishRow(row.id, status);
+                if (status.kind === 'dismissed') onReviewChanged?.();
+            };
+
+            // ADO-656: rows ticked (or one row's merge…) -> one confirm -> merges in the background through the
+            // runner the Stories tab Combine uses. Each row shows queued / merging… / its result.
+            const ROW_STATUS_COLOR = { ...MERGE_RESULT_COLOR, queued: '#94a3b8', running: '#fbbf24', dismissed: '#4ade80' };
+            const isLockedStatus = (st) => st?.kind === 'queued' || st?.kind === 'running';
+            const isSettledStatus = (st) => st?.kind === 'merged' || st?.kind === 'already' || st?.kind === 'dismissed';
+            const isIdleStatus = (st) => !isLockedStatus(st) && !isSettledStatus(st); // no status yet, or failed
+            const isHeartbeat = (row) => row.story_id_a == null && row.story_id_b == null;
+            const canMergeRow = (row) => !isHeartbeat(row) && !row.merged && row.verdict !== 'unmerge';
+            const canSelectRow = (row) => canMergeRow(row) && isIdleStatus(rowStatus[row.id]);
+
+            const setStatus = (id, status) => judgeRowWork.update(prev => ({ ...prev, [id]: status }));
+            const startRows = (ids, kind, text) => {
+                ids.forEach(id => judgeRowWork.inFlight.add(id));
+                setSelected(prev => {
+                    if (!ids.some(id => prev.has(id))) return prev;
+                    const next = new Set(prev);
+                    ids.forEach(id => next.delete(id));
+                    return next;
+                });
+                judgeRowWork.update(prev => {
+                    const next = { ...prev };
+                    ids.forEach(id => { next[id] = { kind, text }; });
+                    return next;
+                });
+            };
+            const finishRow = (id, status) => {
+                judgeRowWork.inFlight.delete(id);
+                setStatus(id, status);
+            };
+
+            const toggleSelect = (row) => setSelected(prev => {
+                const next = new Set(prev);
+                if (next.has(row.id)) next.delete(row.id); else next.add(row.id);
+                return next;
+            });
+            const selectableRows = (data?.rows || []).filter(canSelectRow);
+            const selectAll = () => setSelected(new Set(selectableRows.map(r => r.id)));
+            // In list order, so chained pairs run in the order they are shown.
+            const openConfirmSelected = () => setConfirmRows((data?.rows || []).filter(r => selected.has(r.id)));
+
+            // A reload (↻, a filter, an unmerge) brings fresh rows: drop ticks on rows that are gone, so "Merge
+            // selected" never includes a row you can't see, and drop finished results (the server's data is newer).
+            // Rows still queued or merging keep their status, and so do failures, until they are read and retried.
+            useEffect(() => {
+                if (!data) return;
+                const ids = new Set((data.rows || []).map(r => r.id));
+                setSelected(prev => ([...prev].every(id => ids.has(id)) ? prev : new Set([...prev].filter(id => ids.has(id)))));
+                judgeRowWork.update(prev => Object.fromEntries(Object.entries(prev).filter(([, st]) => isLockedStatus(st) || st.kind === 'failed')));
+            }, [data]);
+
+            const runPairs = async (pairs) => {
+                setConfirmRows(null);
+                const todo = pairs.filter(p => !judgeRowWork.inFlight.has(p.key)); // a double-clicked confirm runs once
+                if (todo.length === 0) return;
+                startRows(todo.map(p => p.key), 'queued', 'Queued…');
+                try {
+                    await runMergeJobs(todo, {
+                        invokeMerge: (body) => invokeAdminJudgeMerge(supabase, password, body),
+                        via: 'judge_bulk',
+                        runExclusive: judgeStoryLock,
+                        followMergedKeeper: true, // A+B then B+C ends as one story (the confirm list says so)
+                        onStart: (job) => setStatus(job.key, { kind: 'running', text: 'Merging…' }),
+                        onResult: (r) => finishRow(r.key, { kind: r.kind, text: `#${r.loserId} into #${r.survivorId}: ${r.text}` })
+                    });
+                } catch (err) {
+                    // The runner turns request errors into failed rows, so only a bug in onStart/onResult lands
+                    // here. Even then, never leave a row stuck on "Merging…".
+                    todo.filter(p => judgeRowWork.inFlight.has(p.key)).forEach(p => finishRow(p.key, { kind: 'failed', text: `Failed: ${err.message}` }));
+                }
+                onReviewChanged?.(); // Home's count only; this list stays as it is
             };
 
             // Escape closes whichever confirm popup is open (matches the Edit modals)
@@ -8190,8 +8518,6 @@
                 if (hrs < 24) return `${hrs}h ago`;
                 return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             };
-
-            const isHeartbeat = (row) => row.story_id_a == null && row.story_id_b == null;
 
             const manualInputStyle = { background: '#111827', border: '1px solid #374151', borderRadius: '6px', color: '#e5e7eb', padding: '0.4rem 0.6rem', width: '130px', fontSize: '0.9rem' };
 
@@ -8225,7 +8551,16 @@
             const smallBtn = { padding: '0.25rem 0.75rem', fontSize: '0.85rem' };
 
             return (
-                <div className="dashboard-grid" style={{ gridTemplateColumns: '1fr' }}>
+                // A flex column, not a grid: a grid item can't stick, and the "Merge selected" bar has to.
+                <div className="dashboard-grid" style={{ display: 'flex', flexDirection: 'column' }}>
+                    {selected.size > 0 && (
+                        <div className="combine-bar" style={{ marginBottom: 0 }}>
+                            <strong>{selected.size} selected</strong>
+                            <button className="btn-danger" onClick={openConfirmSelected}>Merge selected ({selected.size})</button>
+                            <button className="btn-secondary" onClick={() => setSelected(new Set())}>Clear</button>
+                            <span className="combine-bar-hint">One confirm for all of them. Merges run in the background and each row shows its result.</span>
+                        </div>
+                    )}
                     {(manualResult || (manualError && !showMergeModal && !unmergeRow)) && (
                         <div>
                             {manualError && !showMergeModal && !unmergeRow && <div className="error-banner" style={{ marginBottom: 0 }}><strong>Error:</strong> {manualError}</div>}
@@ -8325,6 +8660,11 @@
                                             <>
                                                 <strong style={{ color: '#e5e7eb' }}>{(data.total_count ?? 0).toLocaleString()}</strong> pair{data.total_count === 1 ? '' : 's'} to review (last 30 days)
                                                 {data.rows && data.rows.length < (data.total_count ?? 0) && <span style={{ marginLeft: '0.5rem' }}>· showing the newest {data.rows.length}</span>}
+                                                {selectableRows.length > 1 && (
+                                                    <button onClick={selectAll} style={{ background: 'none', border: 'none', color: '#60a5fa', cursor: 'pointer', textDecoration: 'underline', fontSize: '0.85rem', marginLeft: '0.5rem', padding: '0.5rem 0' }}>
+                                                        tick all {selectableRows.length}
+                                                    </button>
+                                                )}
                                             </>
                                         ) : (
                                             <>
@@ -8356,6 +8696,7 @@
                                             <table className="judge-table mobile-stack" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
                                                 <thead>
                                                     <tr style={{ textAlign: 'left', borderBottom: '1px solid #374151' }}>
+                                                        <th style={{ padding: '0.5rem', width: '36px' }} title="Tick pairs, then Merge selected"></th>
                                                         <th style={{ padding: '0.5rem', color: '#9ca3af' }}>When</th>
                                                         <th style={{ padding: '0.5rem', color: '#9ca3af' }}>Source</th>
                                                         <th style={{ padding: '0.5rem', color: '#9ca3af' }}>Story A</th>
@@ -8368,60 +8709,82 @@
                                                     </tr>
                                                 </thead>
                                                 <tbody>
-                                                    {data.rows.map(row => (
-                                                        <tr key={row.id} style={{ borderBottom: '1px solid #1f2937', background: row.merged ? 'rgba(248,113,113,0.06)' : 'transparent' }}>
-                                                            <td data-label="When" style={{ padding: '0.5rem', color: '#d1d5db', whiteSpace: 'nowrap' }}>{formatTimestamp(row.created_at)}</td>
-                                                            <td data-label="Source" style={{ padding: '0.5rem', color: '#9ca3af' }}>
-                                                                {row.source}{row.dry_run ? <span style={{ color: '#6b7280' }}> (dry)</span> : null}
-                                                            </td>
-                                                            {isHeartbeat(row) ? (
-                                                                <td className="cell-wide" colSpan={2} style={{ padding: '0.5rem', color: '#6b7280', fontStyle: 'italic' }}>heartbeat — 0 candidate pairs</td>
-                                                            ) : (
-                                                                <>
-                                                                    <td className="cell-wide" data-label="A" style={{ padding: '0.5rem', color: '#e5e7eb', maxWidth: '260px' }}>
-                                                                        <span style={{ color: '#6b7280', fontSize: '0.75rem' }}>#{row.story_id_a}</span> {row.headline_a || '—'}
-                                                                    </td>
-                                                                    <td className="cell-wide" data-label="B" style={{ padding: '0.5rem', color: '#e5e7eb', maxWidth: '260px' }}>
-                                                                        <span style={{ color: '#6b7280', fontSize: '0.75rem' }}>#{row.story_id_b}</span> {row.headline_b || '—'}
-                                                                    </td>
-                                                                </>
-                                                            )}
-                                                            <td data-label="Verdict" style={{ padding: '0.5rem', whiteSpace: 'nowrap' }}>
-                                                                {row.verdict && (
-                                                                    <span style={{ color: VERDICT_COLOR[row.verdict] || '#e5e7eb', fontWeight: 700 }}>{row.verdict}</span>
+                                                    {data.rows.map(row => {
+                                                        const st = rowStatus[row.id];
+                                                        const locked = isLockedStatus(st);
+                                                        const settled = isSettledStatus(st);
+                                                        const idle = !locked && !settled;
+                                                        return (
+                                                            <tr key={row.id} style={{ borderBottom: '1px solid #1f2937', background: row.merged ? 'rgba(248,113,113,0.06)' : 'transparent' }}>
+                                                                <td style={{ padding: '0.5rem 0 0.5rem 0.5rem', width: '36px' }}>
+                                                                    {canMergeRow(row) && !settled && (
+                                                                        <label className="select-hit" title="Tick to merge with the other ticked pairs (A is kept)">
+                                                                            <input type="checkbox" checked={selected.has(row.id)} disabled={locked}
+                                                                                onChange={() => toggleSelect(row)}
+                                                                                aria-label={`Select pair #${row.story_id_a} and #${row.story_id_b}`} />
+                                                                        </label>
+                                                                    )}
+                                                                </td>
+                                                                <td data-label="When" style={{ padding: '0.5rem', color: '#d1d5db', whiteSpace: 'nowrap' }}>{formatTimestamp(row.created_at)}</td>
+                                                                <td data-label="Source" style={{ padding: '0.5rem', color: '#9ca3af' }}>
+                                                                    {row.source}{row.dry_run ? <span style={{ color: '#6b7280' }}> (dry)</span> : null}
+                                                                </td>
+                                                                {isHeartbeat(row) ? (
+                                                                    <td className="cell-wide" colSpan={2} style={{ padding: '0.5rem', color: '#6b7280', fontStyle: 'italic' }}>heartbeat — 0 candidate pairs</td>
+                                                                ) : (
+                                                                    <>
+                                                                        <td className="cell-wide" data-label="A" style={{ padding: '0.5rem', color: '#e5e7eb', maxWidth: '260px' }}>
+                                                                            <span style={{ color: '#6b7280', fontSize: '0.75rem' }}>#{row.story_id_a}</span> {row.headline_a || '—'}
+                                                                        </td>
+                                                                        <td className="cell-wide" data-label="B" style={{ padding: '0.5rem', color: '#e5e7eb', maxWidth: '260px' }}>
+                                                                            <span style={{ color: '#6b7280', fontSize: '0.75rem' }}>#{row.story_id_b}</span> {row.headline_b || '—'}
+                                                                        </td>
+                                                                    </>
                                                                 )}
-                                                                {row.merged && <span title="merge executed" style={{ marginLeft: '0.35rem', color: '#f87171' }}>●</span>}
-                                                            </td>
-                                                            <td data-label="Conf" style={{ padding: '0.5rem', color: '#9ca3af' }}>{row.confidence != null ? Number(row.confidence).toFixed(2) : '—'}</td>
-                                                            <td data-label="Sim" style={{ padding: '0.5rem', color: '#9ca3af' }}>{row.centroid_sim != null ? Number(row.centroid_sim).toFixed(3) : '—'}</td>
-                                                            <td className="cell-wide" data-label="Why" style={{ padding: '0.5rem', color: '#d1d5db', maxWidth: '340px' }}>{row.rationale || '—'}</td>
-                                                            <td className="cell-actions" style={{ padding: '0.5rem', whiteSpace: 'nowrap' }}>
-                                                                <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                                                                    {!isHeartbeat(row) && row.merged && (
-                                                                        <button onClick={() => { setManualError(null); setManualResult(null); setUnmergeRow(row); }}
-                                                                            title="Reverse this merge — restores the absorbed story as its own story"
-                                                                            className="judge-row-btn" style={{ background: '#1e3a5f', color: '#60a5fa' }}>
-                                                                            unmerge
-                                                                        </button>
+                                                                <td data-label="Verdict" style={{ padding: '0.5rem', whiteSpace: 'nowrap' }}>
+                                                                    {row.verdict && (
+                                                                        <span style={{ color: VERDICT_COLOR[row.verdict] || '#e5e7eb', fontWeight: 700 }}>{row.verdict}</span>
                                                                     )}
-                                                                    {!isHeartbeat(row) && !row.merged && row.verdict !== 'unmerge' && (
-                                                                        <button onClick={() => prefillManual(row)} disabled={manualBusy}
-                                                                            title="Open the merge popup with this pair (A = kept, B = absorbed — swappable in the popup)"
-                                                                            className="judge-row-btn" style={{ background: '#374151', color: '#e5e7eb' }}>
-                                                                            merge…
-                                                                        </button>
+                                                                    {row.merged && <span title="merge executed" style={{ marginLeft: '0.35rem', color: '#f87171' }}>●</span>}
+                                                                </td>
+                                                                <td data-label="Conf" style={{ padding: '0.5rem', color: '#9ca3af' }}>{row.confidence != null ? Number(row.confidence).toFixed(2) : '—'}</td>
+                                                                <td data-label="Sim" style={{ padding: '0.5rem', color: '#9ca3af' }}>{row.centroid_sim != null ? Number(row.centroid_sim).toFixed(3) : '—'}</td>
+                                                                <td className="cell-wide" data-label="Why" style={{ padding: '0.5rem', color: '#d1d5db', maxWidth: '340px' }}>{row.rationale || '—'}</td>
+                                                                <td className="cell-actions" style={{ padding: '0.5rem', whiteSpace: 'nowrap' }}>
+                                                                    {st && (
+                                                                        <div style={{ color: ROW_STATUS_COLOR[st.kind], fontSize: '0.8rem', whiteSpace: 'normal', maxWidth: '280px', marginBottom: idle ? '0.35rem' : 0 }}>
+                                                                            {st.text}
+                                                                        </div>
                                                                     )}
-                                                                    {!isHeartbeat(row) && !row.merged && !row.dry_run && row.verdict === 'uncertain' && (
-                                                                        <button onClick={() => handleDismiss(row)} disabled={manualBusy}
-                                                                            title="Keep these as separate stories and clear this pair from the review list"
-                                                                            className="judge-row-btn" style={{ background: '#14532d', color: '#4ade80' }}>
-                                                                            dismiss
-                                                                        </button>
+                                                                    {idle && (
+                                                                        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                                                                            {!isHeartbeat(row) && row.merged && (
+                                                                                <button onClick={() => { setManualError(null); setManualResult(null); setUnmergeRow(row); }}
+                                                                                    title="Reverse this merge — restores the absorbed story as its own story"
+                                                                                    className="judge-row-btn" style={{ background: '#1e3a5f', color: '#60a5fa' }}>
+                                                                                    unmerge
+                                                                                </button>
+                                                                            )}
+                                                                            {canMergeRow(row) && (
+                                                                                <button onClick={() => setConfirmRows([row])}
+                                                                                    title="Confirm and merge this pair (A = kept, B = absorbed — swappable in the confirm)"
+                                                                                    className="judge-row-btn" style={{ background: '#374151', color: '#e5e7eb' }}>
+                                                                                    merge…
+                                                                                </button>
+                                                                            )}
+                                                                            {!isHeartbeat(row) && !row.merged && !row.dry_run && row.verdict === 'uncertain' && (
+                                                                                <button onClick={() => handleDismiss(row)}
+                                                                                    title="Keep these as separate stories and clear this pair from the review list"
+                                                                                    className="judge-row-btn" style={{ background: '#14532d', color: '#4ade80' }}>
+                                                                                    dismiss
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
                                                                     )}
-                                                                </div>
-                                                            </td>
-                                                        </tr>
-                                                    ))}
+                                                                </td>
+                                                            </tr>
+                                                        );
+                                                    })}
                                                 </tbody>
                                             </table>
                                         </div>
@@ -8438,7 +8801,7 @@
                         </div>
                         <div className="card-body">
                             <div style={{ background: '#111827', border: '1px solid #374151', borderRadius: '6px', padding: '0.75rem 1rem', marginBottom: '1rem', fontSize: '0.9rem', color: '#d1d5db', lineHeight: '1.5' }}>
-                                Merge any two stories by id (for pairs the Judge never flagged). For pairs in the list above, use the row's <strong style={{ color: '#e5e7eb' }}>merge…</strong> button instead. A confirmation popup shows exactly what will happen — nothing changes until you confirm there.
+                                Merge any two stories by id (for pairs the Judge never flagged). For pairs in the list above, tick them and use <strong style={{ color: '#e5e7eb' }}>Merge selected</strong>, or the row's <strong style={{ color: '#e5e7eb' }}>merge…</strong> button. A confirmation popup shows exactly what will happen — nothing changes until you confirm there.
                             </div>
                             <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: '0.75rem' }}>
                                 <label style={{ fontSize: '0.8rem', color: '#4ade80', display: 'flex', flexDirection: 'column', gap: '0.25rem', fontWeight: 600 }}>
@@ -8493,6 +8856,10 @@
                                 </div>
                             </div>
                         </div>
+                    )}
+                    {confirmRows && (
+                        <JudgeMergeConfirmModal rows={confirmRows} password={password} supabase={supabase}
+                            onClose={() => setConfirmRows(null)} onConfirm={runPairs} />
                     )}
                     {unmergeRow && (
                         <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) setUnmergeRow(null); }}>
