@@ -19,7 +19,6 @@ import crypto from 'crypto';
 import zlib from 'zlib';
 import { pathToFileURL } from 'url';
 import { recordSkip, PIPELINES, REASONS } from '../lib/skip-reasons.js';
-import { postDiscordReported, COLORS, summarizeList } from '../lib/discord.js';
 
 // ============================================================================
 // Configuration
@@ -609,7 +608,6 @@ export async function insertPardons(supabase, pardons, opts) {
     hold_count_unknown: [], // ADO-590: rows held while the hold-count lookup failed (fails the run)
     hold_unrecorded: [],  // ADO-590: rows held although their hold skip row could not be written (fails the run)
     unflagged: [],       // ADO-590: rows inserted as a guessed type whose review flag could not be written (fails the run)
-    inserted_names: []   // ADO-577: for the Discord new-work alert
   };
 
   console.log(`\n📝 Processing ${pardons.length} pardons...`);
@@ -697,7 +695,6 @@ export async function insertPardons(supabase, pardons, opts) {
       }
 
       stats.inserted++;
-      stats.inserted_names.push(pardon.recipient_name);
       console.log(`  ✅ Inserted: ${pardon.recipient_name} (ID: ${data.id})`);
 
       if (typeFallback) {
@@ -844,14 +841,7 @@ async function main() {
         out(`  ⚠️ Held for next run: ${stats.type_retries} (warrant could not be read, see admin Skips tab)`);
       }
 
-      // ADO-577: new rows alert Discord; zero-new runs stay silent.
-      if (stats.inserted > 0) {
-        await postDiscordReported({
-          title: `Pardons ingest: ${stats.inserted} new pardon${stats.inserted === 1 ? '' : 's'}`,
-          description: `${summarizeList(stats.inserted_names)} - pending enrichment (pardons agent runs 20:00 UTC daily).`,
-          color: COLORS.info,
-        });
-      }
+      // No Discord post for new pardons: Discord is for problems only (Josh, November 29, 2026).
 
       // ADO-550 staleness tripwire: this scraper ran green for 6 months while
       // silently dropping every new section. Fail loudly on either signal so

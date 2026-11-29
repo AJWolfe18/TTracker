@@ -4,9 +4,9 @@
  *
  * Turns every NEW alarm-5 main-line story, alarm-5 executive order and
  * corruption-5 pardon into one `social_posts` row (platform facebook,
- * status draft) with templated copy - no AI call, $0 - then pings Discord
- * so Josh knows drafts are waiting in the admin Social tab. The poster
- * (ADO-573) publishes rows once he approves them.
+ * status draft) with templated copy - no AI call, $0. Drafts wait in the
+ * admin Social tab (no Discord post: Discord is for problems only). The
+ * poster (ADO-573) publishes rows once he approves them.
  *
  * Idempotent by construction: UNIQUE (platform, entity_type, entity_id)
  * turns a repeat into a 23505, which is recorded to pipeline_skips as
@@ -15,7 +15,7 @@
  * the previous run.
  *
  * Usage:
- *   node scripts/social/draft-posts.js                # live: insert drafts, advance watermarks, ping Discord
+ *   node scripts/social/draft-posts.js                # live: insert drafts, advance watermarks
  *   node scripts/social/draft-posts.js --dry-run      # print copy, write nothing
  *   node scripts/social/draft-posts.js --since <iso>  # override every watermark (backfill / testing)
  *
@@ -23,7 +23,6 @@
  *   SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (or the SUPABASE_TEST_* names)
  *   SITE_ORIGIN                  public site for links + card images (default https://trumpytracker.com)
  *   SOCIAL_AUTO_APPROVE_ALARM5   'true' = rows are created approved (PRD D8 switch; default off)
- *   DISCORD_WEBHOOK_URL          optional; no URL = no ping
  */
 
 import 'dotenv/config';
@@ -32,7 +31,6 @@ import { createClient } from '@supabase/supabase-js';
 import { candidateQuery, normalizeCandidate, watermarkKey, TYPES } from './lib/select-candidates.mjs';
 import { buildCopy, postUrl, imageUrl } from './lib/copy.mjs';
 import { recordSkip, PIPELINES, REASONS } from '../lib/skip-reasons.js';
-import { postDiscord, COLORS } from '../lib/discord.js';
 
 const PLATFORM = 'facebook';
 const EPOCH = '1970-01-01T00:00:00Z';
@@ -141,18 +139,9 @@ export async function runDraftPosts({
     }
   }
 
+  // No Discord post for new drafts: Discord is for problems only (Josh, November 29, 2026).
+  // Drafts wait in the admin Social tab.
   log(`[social] drafts created: ${result.created}, already drafted: ${result.skipped}${dryRun ? ' (dry run, nothing written)' : ''}`);
-
-  if (!dryRun && result.created > 0) {
-    const n = result.created;
-    await postDiscord({
-      title: `${n} social draft${n === 1 ? '' : 's'} waiting for approval`,
-      description: `${autoApprove ? 'Created as approved (auto-approve on).' : 'Approve or reject in the admin Social tab.'}\n${origin}/admin.html (Social tab)`,
-      color: COLORS.warning,
-      fields: result.drafts.slice(0, 5).map((d) => ({ name: `${d.entity_type} ${d.entity_id}`, value: d.copy.split('\n')[0].slice(0, 200) })),
-    }, { webhookUrl: env.DISCORD_WEBHOOK_URL, fetchImpl });
-  }
-
   return result;
 }
 

@@ -7,7 +7,6 @@
 
 import fetch from 'node-fetch';
 import { supabaseRequest } from '../config/supabase-config-node.js';
-import { postDiscordReported, COLORS, summarizeList } from './lib/discord.js';
 import { pickEoDate } from './lib/eo-dates.js';
 // ADO-271: Removed spicy-eo-translator import - AI analysis now done by separate enrichment workflow
 
@@ -328,14 +327,8 @@ async function saveToSupabase(orders) {
         }
         
         console.log(`✅ Successfully saved ${orders.length} executive orders`);
+        // No Discord post for new orders: Discord is for problems only (Josh, November 29, 2026).
 
-        // ADO-577: new rows alert Discord; runs that add nothing never reach this function.
-        await postDiscordReported({
-            title: `EO fetch: ${orders.length} new executive order${orders.length === 1 ? '' : 's'}`,
-            description: `${summarizeList(orders.map(o => `EO ${o.order_number}: ${String(o.title || '').slice(0, 80)}`), 5)} - pending enrichment (EO agent runs daily).`,
-            color: COLORS.info,
-        });
-        
         // Summary
         const highImpact = orders.filter(o => o.impact_score >= 70).length;
         console.log(`\n📊 Summary:`);

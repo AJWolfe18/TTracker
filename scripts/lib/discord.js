@@ -1,22 +1,22 @@
 /**
  * Discord webhook helper (send-only, no bot token).
  *
- * One place for every pipeline that pings Josh's Discord channel: social
- * drafts (ADO-572), new-work alerts from the fetchers (ADO-577). The channel
- * is the same DISCORD_WEBHOOK_URL secret the workflows and the Clustering
- * Judge already use.
+ * One place for every pipeline that pings Josh's Discord channel. Discord is for PROBLEMS ONLY
+ * (Josh, November 29, 2026): something broken or stuck that needs a person, never good news.
+ * Every sender is listed in docs/reference/discord-alerts.md. discord-alerts.test.mjs fails when a
+ * script, Netlify or Supabase function, or agent prompt outside that list starts posting; workflow YAML steps (the
+ * failure alerts) are not scanned. The channel is the DISCORD_WEBHOOK_URL secret.
  *
  * Contract: NEVER throws and NEVER blocks the caller's exit code. A missing
  * webhook URL is a silent no-op (local runs, TEST twins without the secret),
  * a failed POST logs one line and returns false.
  *
- *   import { postDiscord } from './lib/discord.js';
- *   await postDiscord({ title: 'SCOTUS fetch: 2 new cases', description: '...', color: COLORS.info });
+ *   import { postDiscord, COLORS } from './lib/discord.js';
+ *   await postDiscord({ title: 'Homepage refresh failed', description: '...', color: COLORS.error });
  */
 
 export const COLORS = Object.freeze({
-  info:    3447003,   // blue   - new work landed
-  warning: 16098851,  // amber  - needs a human (needs_manual_review, drafts waiting)
+  warning: 16098851,  // amber  - needs a human (weekly review reminder, a stuck item); the default
   error:   15158332,  // red    - failures (same red the workflow failure alerts use)
 });
 
@@ -31,7 +31,7 @@ export function redactWebhook(text, webhookUrl) {
   return s.replace(/(?:https?:\/\/)?[\w.-]*discord(?:app)?\.com\/api\/webhooks\/[^\s"'<>]+/gi, '[webhook]');
 }
 // A webhook call that never answers must not hold a pipeline step until the job timeout:
-// the fetchers await their alerts before the refresh and failure-alert steps run.
+// callers await their alerts before the refresh and failure-alert steps run.
 const DEFAULT_TIMEOUT_MS = 10000;
 
 /**
@@ -56,7 +56,7 @@ export async function postDiscord(embed, { webhookUrl = process.env.DISCORD_WEBH
     embeds: [{
       title: `${envLabel === 'test' ? '[TEST] ' : ''}${embed.title}`.slice(0, 256),
       description: embed.description ? String(embed.description).slice(0, MAX_DESCRIPTION) : undefined,
-      color: embed.color ?? COLORS.info,
+      color: embed.color ?? COLORS.warning,
       fields: Array.isArray(embed.fields) ? embed.fields.slice(0, 25) : undefined,
       timestamp: new Date().toISOString(),
     }],
@@ -89,7 +89,7 @@ export async function postDiscord(embed, { webhookUrl = process.env.DISCORD_WEBH
 }
 
 /**
- * postDiscord for an alert that must not vanish: the fetchers' new-work pings (ADO-577).
+ * postDiscord for an alert that must not vanish (the homepage refresh, the SCOTUS held-case alert).
  * Same contract (never throws, never changes the caller's exit code, so a notification
  * problem never fails an ingest that worked), but an undelivered alert is REPORTED: one
  * stderr line and, inside GitHub Actions, an error annotation on the run, so a green run

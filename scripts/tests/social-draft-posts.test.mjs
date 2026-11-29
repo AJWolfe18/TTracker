@@ -1,7 +1,7 @@
 // ADO-572 AC 3 + AC 4 + AC 6: the drafter against a fake PostgREST.
 // - inserts one row per candidate, advances per-type watermarks
 // - 23505 on re-run -> pipeline_skips social_draft/already_drafted, no throw
-// - Discord embed carries the draft count + admin link, only when created > 0
+// - never posts to Discord (Discord is for problems only, November 29, 2026)
 // - SOCIAL_AUTO_APPROVE_ALARM5=true creates rows as approved
 // - --dry-run writes nothing
 import assert from 'node:assert/strict';
@@ -66,11 +66,8 @@ const silent = () => {};
   assert.equal(eo.image_url, 'https://test.example/api/og-image/eos/eo_1.png');
   // watermarks: story + eo advanced, pardon untouched (no rows)
   assert.deepEqual(f.calls.upserts.map((u) => [u.key, u.value]).sort(), [['draft_watermark_eo', '2026-09-01T11:00:00Z'], ['draft_watermark_story', '2026-09-01T10:00:00Z']]);
-  // Discord: count + admin link
-  assert.equal(f.calls.discord.length, 1);
-  const embed = f.calls.discord[0].embeds[0];
-  assert.equal(embed.title, '2 social drafts waiting for approval');
-  assert.ok(embed.description.includes('https://test.example/admin.html'));
+  // Discord is for problems only (November 29, 2026): new drafts never ping
+  assert.equal(f.calls.discord.length, 0);
   assert.equal(f.calls.skips.length, 0);
 
   // 2) re-run: same candidates -> 23505 -> skips recorded, nothing created, no ping
@@ -82,7 +79,7 @@ const silent = () => {};
   assert.equal(f.calls.skips[0].table, 'pipeline_skips');
   assert.equal(f.calls.skips[0].row.pipeline, PIPELINES.SOCIAL_DRAFT);
   assert.equal(f.calls.skips[0].row.reason, REASONS.ALREADY_DRAFTED);
-  assert.equal(f.calls.discord.length, 1, 'no ping when nothing was created');
+  assert.equal(f.calls.discord.length, 0, 'no ping on a re-run either');
 }
 
 // 3) auto-approve switch (D8)
@@ -94,7 +91,7 @@ const silent = () => {};
     assert.equal(row.status, 'approved');
     assert.ok(row.approved_at, 'approved_at set');
   }
-  assert.ok(f.calls.discord[0].embeds[0].description.includes('auto-approve on'));
+  assert.equal(f.calls.discord.length, 0);
 }
 
 // 4) dry run: prints, writes nothing, pings nothing; --since overrides watermarks
@@ -119,16 +116,7 @@ const silent = () => {};
   assert.equal(r.watermarks.story, '2099-01-01T00:00:00Z');
 }
 
-// 5) no webhook configured -> still succeeds
-{
-  const f = fixture();
-  const { DISCORD_WEBHOOK_URL, ...noHook } = ENV;
-  const r = await runDraftPosts({ env: noHook, argv: [], fetchImpl: f.fetchImpl, supabase: f.supabase, log: silent });
-  assert.equal(r.created, 2);
-  assert.equal(f.calls.discord.length, 0);
-}
-
-// 6) bad --since
+// 5) bad --since
 await assert.rejects(() => runDraftPosts({ env: ENV, argv: ['--since', 'yesterday'], fetchImpl: async () => { throw new Error('unreachable'); }, log: silent }), /ISO timestamp/);
 
 console.log('social-draft-posts: ok');

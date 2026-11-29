@@ -1,10 +1,11 @@
 // ADO-577: Discord helper never throws / never posts without a URL; needs-review alert
 // posts only when something is flagged and names the record + reason.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { postDiscord, postDiscordReported, summarizeList, COLORS } from '../lib/discord.js';
-import { buildAlert, runNeedsReviewAlert, runCli, DOMAINS, isReminderDay, storiesSlot } from '../monitoring/alert-needs-review.js';
+import { buildAlert, runNeedsReviewAlert, runCli, DOMAINS, storiesSlot } from '../monitoring/alert-needs-review.js';
+import { weekSlotDate, WEEKLY_CHECKS } from '../lib/daily-check-claim.js';
 import { dailySlot } from '../lib/daily-check-window.js';
 import { grantedClaimStub } from './fixtures/granted-claim.mjs';
 
@@ -18,14 +19,14 @@ import { grantedClaimStub } from './fixtures/granted-claim.mjs';
   assert.equal(await postDiscord({}, { webhookUrl: 'https://d.test/h', fetchImpl: async () => new Response(null, { status: 204 }) }), false);
   // happy path: embed shape
   let sent = null;
-  const ok = await postDiscord({ title: 'T', description: 'D', color: COLORS.info, fields: [{ name: 'a', value: 'b' }] }, { webhookUrl: 'https://d.test/h', fetchImpl: async (url, init) => { sent = { url, init }; return new Response(null, { status: 204 }); } });
+  const ok = await postDiscord({ title: 'T', description: 'D', color: COLORS.error, fields: [{ name: 'a', value: 'b' }] }, { webhookUrl: 'https://d.test/h', fetchImpl: async (url, init) => { sent = { url, init }; return new Response(null, { status: 204 }); } });
   assert.equal(ok, true);
   assert.equal(sent.url, 'https://d.test/h');
   assert.equal(sent.init.method, 'POST');
   const body = JSON.parse(sent.init.body);
   assert.equal(body.embeds[0].title, 'T');
   assert.equal(body.embeds[0].description, 'D');
-  assert.equal(body.embeds[0].color, COLORS.info);
+  assert.equal(body.embeds[0].color, COLORS.error);
   assert.equal(body.embeds[0].fields.length, 1);
   assert.ok(body.embeds[0].timestamp);
   // non-2xx -> false, no throw
@@ -88,12 +89,14 @@ import { grantedClaimStub } from './fixtures/granted-claim.mjs';
   await postDiscordReported({ title: '50% done\nsecond line' }, { env: actions, fetchImpl: down, write: (s) => nl.push(s), logError: () => {} });
   assert.match(nl[0], /50%25 done%0Asecond line\n$/);
 
-  // the three fetchers use the reported variant for their new-work alert
-  for (const rel of ['../executive-orders-tracker-supabase.js', '../ingest/doj-pardons-scraper.js', '../scotus/fetch-cases.js']) {
-    const src = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-    assert.match(src, /await postDiscordReported\(\{/, `${rel} must report an undelivered alert`);
-    assert.doesNotMatch(src, /await postDiscord\(\{/, `${rel} still calls plain postDiscord`);
+  // Discord is for problems only (November 29, 2026): the EO and pardons fetchers post nothing on
+  // new rows; SCOTUS posts only for held cases, through the reported variant
+  const src = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+  for (const rel of ['../executive-orders-tracker-supabase.js', '../ingest/doj-pardons-scraper.js']) {
+    assert.doesNotMatch(src(rel), /postDiscord/, `${rel} must not post new-work alerts`);
   }
+  assert.match(src('../scotus/fetch-cases.js'), /await postDiscordReported\(\{/, 'SCOTUS held-case alert must report an undelivered alert');
+  assert.doesNotMatch(src('../scotus/fetch-cases.js'), /await postDiscord\(\{/, 'SCOTUS still calls plain postDiscord');
 }
 
 // --- summarizeList -----------------------------------------------------------
@@ -106,11 +109,11 @@ assert.equal(summarizeList(null), '');
 assert.equal(buildAlert('scotus', []), null);
 {
   const NOW = Date.parse('2026-09-20T12:00:00Z');
-  const a = buildAlert('scotus', [{ id: 1, case_name_short: 'Trump v. Someone', low_confidence_reason: 'vote split unclear — 6-3 or 7-2', enriched_at: '2026-09-17T12:00:00Z' }], { origin: 'https://t.example', now: NOW });
+  const a = buildAlert('scotus', [{ id: 1, case_name_short: 'Trump v. Someone', low_confidence_reason: 'vote split unclear — 6-3 or 7-2', enriched_at: '2026-09-10T12:00:00Z' }], { origin: 'https://t.example', now: NOW });
   assert.equal(a.title, 'SCOTUS: 1 enrichment waiting for review (0 new)');
   assert.ok(a.description.includes('• Trump v. Someone - vote split unclear - 6-3 or 7-2'), a.description);
-  // enriched inside the last 26h -> marked NEW and counted
-  const fresh = buildAlert('scotus', [{ id: 2, case_name_short: 'A v. B', enriched_at: '2026-09-20T01:00:00Z' }, { id: 1, case_name_short: 'C v. D', enriched_at: '2026-09-15T01:00:00Z' }], { now: NOW });
+  // enriched inside the last week (the reminder cadence) -> marked NEW and counted
+  const fresh = buildAlert('scotus', [{ id: 2, case_name_short: 'A v. B', enriched_at: '2026-09-15T01:00:00Z' }, { id: 1, case_name_short: 'C v. D', enriched_at: '2026-09-12T01:00:00Z' }], { now: NOW });
   assert.equal(fresh.title, 'SCOTUS: 2 enrichments waiting for review (1 new)');
   assert.ok(fresh.description.includes('• NEW A v. B'));
   assert.ok(fresh.description.includes('• C v. D'));
@@ -134,13 +137,15 @@ assert.throws(() => buildAlert('nope', [{}]), /unknown domain/);
 
 // --- runNeedsReviewAlert -------------------------------------------------------
 {
-  // Thursday, September 24, 2026 12:00 UTC (not a reminder day) and the Monday after
-  const THU = Date.parse('2026-09-24T12:00:00Z');
-  const MON = Date.parse('2026-09-28T17:00:00Z'); // 12 PM CT
+  // Weekly claims (code review, November 29, 2026): weeks run Monday to Sunday, Central time
+  const THU = Date.parse('2026-09-24T12:00:00Z'); // week of Monday, September 21
+  const MON = Date.parse('2026-09-28T17:00:00Z'); // 12 PM CT, the next week
+  const TUE = Date.parse('2026-09-29T17:00:00Z'); // same week as MON
   const hoursAgo = (h, from = THU) => new Date(from - h * 3600000).toISOString();
-  assert.equal(isReminderDay(THU), false);
-  assert.equal(isReminderDay(MON), true);
-  assert.equal(isReminderDay(Date.parse('2026-09-28T03:00:00Z')), false, 'Sunday 10 PM CT is still Sunday');
+  assert.equal(weekSlotDate(THU), '2026-09-21');
+  assert.equal(weekSlotDate(MON), '2026-09-28');
+  assert.equal(weekSlotDate(TUE), '2026-09-28');
+  assert.equal(weekSlotDate(Date.parse('2026-09-28T03:00:00Z')), '2026-09-21', 'Sunday 10 PM CT is still the old week');
 
   const env = { SUPABASE_URL: 'https://fake.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'k', DISCORD_WEBHOOK_URL: 'https://d.test/h' };
   const seen = { queries: [], headers: [], discord: [] };
@@ -159,14 +164,37 @@ assert.throws(() => buildAlert('nope', [{}]), /unknown domain/);
     }
     return new Response('[]', { status: 200, headers: { ...json, 'Content-Range': '*/0' } });
   };
+  // A claim table in memory: a (check, week) marked done is refused until forced
+  const claimTable = () => {
+    const done = new Set();
+    const calls = [];
+    return {
+      calls,
+      async rpc(fn, a) {
+        calls.push({ fn, args: a });
+        const k = `${a.p_check_name}/${a.p_slot_date}`;
+        if (fn === 'finish_daily_check') { if (a.p_status === 'done') done.add(k); return { data: true, error: null }; }
+        if (done.has(k) && !a.p_force) return { data: [{ claimed: false, holder_status: 'done', holder_run_id: 'earlier', holder_claimed_at: null }], error: null };
+        return { data: [{ claimed: true, holder_status: 'running', holder_run_id: 'test-run', holder_claimed_at: null }], error: null };
+      },
+      from: () => ({ insert: async () => ({ error: null }) }), // the skip row a refused claim writes
+    };
+  };
+  let claims = claimTable();
   const silent = () => {};
-  const run = (domain, now, extraEnv = {}) => runNeedsReviewAlert({ env: { ...env, ...extraEnv }, argv: ['--domain', domain], fetchImpl, log: silent, now });
+  const run = (domain, now, extraEnv = {}) => runNeedsReviewAlert({ env: { ...env, ...extraEnv }, argv: ['--domain', domain], fetchImpl, log: silent, now, supabase: claims });
 
-  // a recent flag posts on any day
-  scotusRows = [{ id: 9, case_name_short: 'X v. Y', low_confidence_reason: 'r', enriched_at: hoursAgo(3) }];
-  assert.deepEqual(await run('scotus', THU), { flagged: 1, due: true, posted: true });
+  // the first run of the week posts, the next run that week skips, the next week posts again
+  scotusRows = [{ id: 9, case_name_short: 'X v. Y', low_confidence_reason: 'r', enriched_at: hoursAgo(3, MON) }];
+  assert.deepEqual(await run('scotus', MON), { flagged: 1, due: true, posted: true });
   assert.equal(seen.discord.length, 1);
+  assert.deepEqual(await run('scotus', TUE), { flagged: 1, due: false, posted: false });
+  assert.equal(seen.discord.length, 1, 'one reminder a week, however many runs');
   assert.ok(seen.discord[0].embeds[0].description.includes('NEW X v. Y - r'));
+  assert.ok(seen.discord[0].embeds[0].description.includes('Weekly reminder;'));
+  const claimCall = claims.calls.find((c) => c.fn === 'claim_daily_check');
+  assert.equal(claimCall.args.p_check_name, WEEKLY_CHECKS.REVIEW_SCOTUS);
+  assert.equal(claimCall.args.p_slot_date, '2026-09-28');
   const q = seen.queries[0];
   assert.equal(q.searchParams.get('needs_manual_review'), 'eq.true');
   assert.equal(q.searchParams.get('manual_reviewed_at'), 'is.null');
@@ -174,48 +202,63 @@ assert.throws(() => buildAlert('nope', [{}]), /unknown domain/);
   assert.equal(seen.headers[0].Prefer, 'count=exact');
   assert.ok(q.searchParams.get('select') && !q.searchParams.get('select').includes('*'));
 
-  // a 6-day-old flag is still "recent" (7-day default window): a late or skipped run cannot lose it
-  scotusRows = [{ id: 9, case_name_short: 'X v. Y', enriched_at: hoursAgo(6 * 24) }];
-  assert.equal((await run('scotus', THU)).due, true);
+  // a skipped Monday run is caught up by the next run that week
+  claims = claimTable();
+  assert.equal((await run('scotus', TUE)).posted, true, 'Tuesday posts when Monday never ran');
+  // nothing flagged claims nothing, so a flag later in the week still gets its reminder
+  claims = claimTable();
+  scotusRows = [];
+  assert.deepEqual(await run('scotus', MON), { flagged: 0, due: false, posted: false });
+  assert.equal(claims.calls.length, 0, 'an empty queue never takes the week');
+  // Discord down: the week stays open for the next run
+  claims = claimTable();
+  scotusRows = [{ id: 9, case_name_short: 'X v. Y', enriched_at: hoursAgo(3, MON) }];
+  const down = async (url, init) => (new URL(url).hostname === 'd.test' ? new Response('nope', { status: 500 }) : fetchImpl(url, init));
+  assert.deepEqual(await runNeedsReviewAlert({ env, argv: ['--domain', 'scotus'], fetchImpl: down, log: silent, now: MON, supabase: claims }), { flagged: 1, due: true, posted: false });
+  assert.equal((await run('scotus', TUE)).posted, true, 'an undelivered reminder is retried');
 
-  // older flags only: quiet midweek, reminded on Monday, with the true total from Content-Range
-  scotusRows = Array.from({ length: 50 }, (_, i) => ({ id: i, case_name_short: `Old ${i}`, enriched_at: hoursAgo(30 * 24 + i) }));
+  // a backlog: reminded with the true total from Content-Range
+  claims = claimTable();
+  scotusRows = Array.from({ length: 50 }, (_, i) => ({ id: i, case_name_short: `Old ${i}`, enriched_at: hoursAgo(30 * 24 + i, MON) }));
   scotusTotal = 57;
-  const posts = seen.discord.length;
-  assert.deepEqual(await run('scotus', THU), { flagged: 57, due: false, posted: false });
-  assert.equal(seen.discord.length, posts, 'no post midweek for older flags alone');
   assert.deepEqual(await run('scotus', MON), { flagged: 57, due: true, posted: true });
   const monday = seen.discord.at(-1).embeds[0];
   assert.equal(monday.title, 'SCOTUS: 57 enrichments waiting for review (0 new)');
   assert.ok(monday.description.includes('… and 47 more'), monday.description);
-  assert.ok(monday.description.includes('57 of these have been waiting more than 7 days (reminded every Monday until reviewed).'));
+  assert.ok(monday.description.includes('57 of these have been waiting more than 7 days.'));
 
-  // a new flag on top of a backlog posts midweek and names the backlog
-  scotusRows = [{ id: 99, case_name_short: 'Fresh v. Case', enriched_at: hoursAgo(1) }, ...scotusRows.slice(0, 49)];
-  assert.equal((await run('scotus', THU)).due, true);
+  // this week's flag on top of a backlog: marked NEW, the backlog is counted
+  claims = claimTable();
+  scotusRows = [{ id: 99, case_name_short: 'Fresh v. Case', enriched_at: hoursAgo(5 * 24, MON) }, ...scotusRows.slice(0, 49)];
+  assert.equal((await run('scotus', MON)).due, true);
   const mixed = seen.discord.at(-1).embeds[0];
   assert.equal(mixed.title, 'SCOTUS: 57 enrichments waiting for review (1 new)');
   assert.ok(mixed.description.includes('• NEW Fresh v. Case'));
   assert.ok(mixed.description.includes('56 of these have been waiting more than 7 days'));
-  // 50 recent rows fetched out of 70: the unfetched 20 may be recent too, so no older-count claim
-  scotusRows = Array.from({ length: 50 }, (_, i) => ({ id: i, case_name_short: `Recent ${i}`, enriched_at: hoursAgo(1 + i) }));
+  // 50 new rows fetched out of 70: the unfetched 20 may be new too, so no older-count claim
+  claims = claimTable();
+  scotusRows = Array.from({ length: 50 }, (_, i) => ({ id: i, case_name_short: `Recent ${i}`, enriched_at: hoursAgo(1 + i, MON) }));
   scotusTotal = 70;
-  await run('scotus', THU);
+  await run('scotus', MON);
   const busy = seen.discord.at(-1).embeds[0];
-  assert.equal(busy.title, 'SCOTUS: 70 enrichments waiting for review (26 new)');
+  assert.equal(busy.title, 'SCOTUS: 70 enrichments waiting for review (50 new)');
   assert.ok(!busy.description.includes('waiting more than'), 'must not claim unfetched rows are old');
   scotusTotal = null;
 
-  // ALERT_WINDOW_HOURS still sets the recent window; ALERT_ENV=test titles [TEST] and links the TEST site
-  scotusRows = [{ id: 9, case_name_short: 'X v. Y', enriched_at: hoursAgo(30) }];
-  assert.equal((await run('scotus', THU, { ALERT_WINDOW_HOURS: '26' })).due, false);
-  assert.equal((await run('scotus', THU, { ALERT_ENV: 'test' })).due, true);
+  // ALERT_WINDOW_HOURS sets the NEW window; ALERT_ENV=test titles [TEST] and links the TEST site
+  claims = claimTable();
+  scotusRows = [{ id: 9, case_name_short: 'X v. Y', enriched_at: hoursAgo(30, MON) }];
+  await run('scotus', MON, { ALERT_WINDOW_HOURS: '26' });
+  assert.ok(seen.discord.at(-1).embeds[0].title.endsWith('(0 new)'), 'a 30-hour-old flag is not new in a 26-hour window');
+  claims = claimTable();
+  assert.equal((await run('scotus', MON, { ALERT_ENV: 'test' })).due, true);
   const testEmbed = seen.discord.at(-1).embeds[0];
   assert.ok(testEmbed.title.startsWith('[TEST] SCOTUS:'), testEmbed.title);
   assert.ok(testEmbed.description.includes('https://test--taupe-capybara-0ff2ed.netlify.app/admin.html'));
   assert.ok(!seen.discord[0].embeds[0].title.startsWith('[TEST]'));
 
-  // quiet domain -> nothing posted, even on Monday
+  // quiet domain -> nothing posted
+  claims = claimTable();
   const before = { q: seen.queries.length, d: seen.discord.length };
   assert.deepEqual(await run('eo', MON), { flagged: 0, due: false, posted: false });
   const eoQuery = seen.queries[before.q];
@@ -225,7 +268,7 @@ assert.throws(() => buildAlert('nope', [{}]), /unknown domain/);
   assert.equal(seen.discord.length, before.d);
 
   // pardons uses needs_review, no age filter
-  await run('pardons', THU);
+  await run('pardons', MON);
   assert.equal(seen.queries.at(-1).searchParams.get('needs_review'), 'eq.true');
   assert.equal(seen.queries.at(-1).searchParams.get('enriched_at'), null);
 
@@ -411,12 +454,14 @@ assert.throws(() => buildAlert('nope', [{}]), /unknown domain/);
   assert.equal(await runCli({ env, argv: ['--domain', 'scotus'], fetchImpl: queryFails, log: silent, logError: silent }), 0);
   assert.match(posted[1].embeds[0].description, /query failed: 500/);
 
-  // records flagged but the alert cannot be delivered -> exit 1 (never a green step over a lost alert)
-  const flaggedRows = JSON.stringify([{ id: 7, recipient_name: 'Someone', enriched_at: new Date().toISOString() }]);
+  // records flagged but the weekly reminder cannot be delivered -> exit 1 (never a green step over a
+  // lost alert); the claim stub grants the week every time
+  const MONDAY = Date.parse('2026-09-28T17:00:00Z');
+  const flaggedRows = JSON.stringify([{ id: 7, recipient_name: 'Someone', enriched_at: new Date(MONDAY).toISOString() }]);
   const flaggedDiscordDown = async (url) => (new URL(url).hostname === 'd.test' ? new Response('nope', { status: 500 }) : new Response(flaggedRows, { status: 200, headers: { 'Content-Type': 'application/json' } }));
-  assert.equal(await runCli({ env, argv: ['--domain', 'pardons'], fetchImpl: flaggedDiscordDown, log: silent, logError: silent }), 1);
+  assert.equal(await runCli({ env, argv: ['--domain', 'pardons'], fetchImpl: flaggedDiscordDown, log: silent, logError: silent, now: MONDAY, supabase: grantedClaimStub() }), 1);
   const flaggedNoWebhook = async () => new Response(flaggedRows, { status: 200, headers: { 'Content-Type': 'application/json' } });
-  assert.equal(await runCli({ env: { ...env, DISCORD_WEBHOOK_URL: '' }, argv: ['--domain', 'pardons'], fetchImpl: flaggedNoWebhook, log: silent, logError: silent }), 1);
+  assert.equal(await runCli({ env: { ...env, DISCORD_WEBHOOK_URL: '' }, argv: ['--domain', 'pardons'], fetchImpl: flaggedNoWebhook, log: silent, logError: silent, now: MONDAY, supabase: grantedClaimStub() }), 1);
 
   // healthy run -> exit 0, nothing extra posted
   const healthy = async (url, init = {}) => (new URL(url).hostname === 'd.test' ? discordUp(url, init) : new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }));
@@ -425,6 +470,35 @@ assert.throws(() => buildAlert('nope', [{}]), /unknown domain/);
 
   // project rule: no console.log in production code
   assert.doesNotMatch(readFileSync(fileURLToPath(new URL('../monitoring/alert-needs-review.js', import.meta.url)), 'utf8'), /console\.log\(/);
+}
+
+// --- Discord is for problems only (Josh, November 29, 2026) -------------------
+// Every file that can post (code, and the cloud agents' prompts) must be one the rules doc lists.
+// A new sender fails here: first check it reports a PROBLEM, not good news, then add it both to
+// this list and to the table in docs/reference/discord-alerts.md.
+{
+  const KNOWN_SENDERS = [
+    'netlify/lib/github-dispatch.mjs',                  // Netlify trigger failed
+    'scripts/clustering/execute-judge-verdicts.js',      // Judge merge failed twice
+    'scripts/lib/discord.js',                            // the helper itself
+    'scripts/maintenance/refresh-tracker.js',            // homepage refresh failed / fell behind
+    'scripts/monitoring/alert-ingest-health.js',         // RSS ingest health
+    'scripts/monitoring/alert-needs-review.js',          // weekly review reminder
+    'scripts/monitoring/alert-routine-silence.js',       // routine went silent
+    'scripts/scotus/fetch-cases.js',                     // decision landed on a held case
+    'docs/features/clustering-judge/prompt-v1.md',       // says the Judge itself never posts
+    'docs/features/pardons-claude-agent/prompt-v1.md',   // post-pardon recheck hit (Step 6.5f)
+  ];
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const filesUnder = (dir, keep) => readdirSync(root + dir, { recursive: true })
+    .map((f) => `${dir}/${String(f).replace(/\\/g, '/')}`)
+    .filter(keep);
+  const code = (f) => /\.(m?js|cjs|m?ts|tsx)$/.test(f) && !f.startsWith('scripts/tests/') && !f.includes('/archive/') && !f.includes('node_modules');
+  const prompt = (f) => /\/prompt[^/]*\.md$/.test(f);
+  const senders = [...filesUnder('scripts', code), ...filesUnder('netlify', code), ...filesUnder('supabase/functions', code), ...filesUnder('docs/features', prompt)]
+    .filter((f) => /postDiscord|DISCORD_WEBHOOK_URL/.test(readFileSync(root + f, 'utf8')))
+    .sort();
+  assert.deepEqual(senders, [...KNOWN_SENDERS].sort(), 'Discord senders changed: see docs/reference/discord-alerts.md (problems only)');
 }
 
 console.log('discord-alerts: ok');

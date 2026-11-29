@@ -66,11 +66,12 @@ const limitCases = args.limit ? parseInt(args.limit) : null;
 const resumeFromState = args.resume === true;
 const dryRun = args['dry-run'] === true;
 
-// ADO-577: cases INSERTED this run (not refreshed). Reported to Discord at the end so
-// a ruling landing in the DB is never only a line in a GitHub Actions log.
-const newCases = [];
-// ADO-603: existing rows a LATER decision landed on, re-queued for enrichment this run.
-const requeuedCases = [];
+// Cases INSERTED this run (not refreshed); a count for the summary line only.
+let newCaseCount = 0;
+// ADO-603: existing rows a LATER decision landed on this run. Re-queued ones are re-enriched
+// automatically; held ones are not, so only they reach Discord (problems only).
+let requeuedCount = 0;
+const heldCases = [];
 
 // Supabase client
 const supabase = createClient(
@@ -544,7 +545,8 @@ async function processCluster(cluster) {
         .select('id')
         .single());
       if (!error && (requeue || heldStale)) {
-        requeuedCases.push({ id: existing.id, name: caseRecord.case_name_short || caseRecord.case_name, docket: caseRecord.docket_number, held: heldStale });
+        requeuedCount++;
+        if (heldStale) heldCases.push({ name: caseRecord.case_name_short || caseRecord.case_name, docket: caseRecord.docket_number });
       }
     } else {
       ({ data: upsertedCase, error } = await supabase
@@ -553,7 +555,7 @@ async function processCluster(cluster) {
         .select('id')
         .single());
       if (!error && upsertedCase) {
-        newCases.push({ id: upsertedCase.id, name: caseRecord.case_name_short || caseRecord.case_name, docket: caseRecord.docket_number });
+        newCaseCount++;
       }
     }
   }
@@ -711,27 +713,19 @@ async function fetchAllCases() {
   console.log(`Errors: ${errorCount}`);
   console.log(`API requests: ${requestCount}`);
   console.log(`Max date seen: ${maxDateSeen}`);
-  process.stdout.write(`New cases: ${newCases.length}\n`); // ADO-577 line: no new console.log in production code (AGENTS.md)
+  process.stdout.write(`New cases: ${newCaseCount}\n`); // ADO-577 line: no new console.log in production code (AGENTS.md)
 
-  // ADO-577: only NEW rows alert; quiet runs and refresh-only runs stay silent.
-  if (!dryRun && newCases.length > 0) {
-    const n = newCases.length;
+  // Discord is for problems only (Josh, November 29, 2026): new cases and re-queued cases fix
+  // themselves on the agent's next run, so they post nothing.
+  // ADO-603: a later decision replaced the text of a published case. A re-queued case is
+  // re-enriched automatically; a case on admin HOLD is not, so only held cases need a person.
+  process.stdout.write(`New decision on an existing docket (re-queued or on hold): ${requeuedCount}\n`);
+  if (!dryRun && heldCases.length > 0) {
+    const n = heldCases.length;
     await postDiscordReported({
-      title: `SCOTUS fetch: ${n} new case${n === 1 ? '' : 's'}`,
-      description: `${summarizeList(newCases.map(c => (c.docket ? `${c.name} (${c.docket})` : c.name)))} - pending enrichment (agent runs 16:00 UTC weekdays; text-less cases wait for CourtListener).`,
-      color: COLORS.info,
-    });
-  }
-
-  // ADO-603: a later decision replaced the text of a published case; its write-up is stale until
-  // the agent's next run.
-  process.stdout.write(`New decision on an existing docket (re-queued or on hold): ${requeuedCases.length}\n`);
-  if (!dryRun && requeuedCases.length > 0) {
-    const n = requeuedCases.length;
-    await postDiscordReported({
-      title: `SCOTUS fetch: a new decision landed on ${n} existing case${n === 1 ? '' : 's'}`,
-      description: `${summarizeList(requeuedCases.map(c => `${c.docket ? `${c.name} (${c.docket})` : c.name}${c.held ? ' [on admin hold: not re-queued, re-check it in admin]' : ''}`))} - a later decision landed on the same docket. The write-up describes the earlier one until the agent re-enriches it (16:00 UTC weekdays).`,
-      color: COLORS.info,
+      title: `SCOTUS fetch: a new decision landed on ${n} case${n === 1 ? '' : 's'} on admin hold`,
+      description: `${summarizeList(heldCases.map(c => (c.docket ? `${c.name} (${c.docket})` : c.name)))} - the write-up describes the earlier decision, and the hold stops the agent from re-enriching it. Re-check it in admin (SCOTUS tab).`,
+      color: COLORS.warning,
     });
   }
 

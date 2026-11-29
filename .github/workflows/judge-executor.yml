@@ -5,7 +5,7 @@ name: Clustering Judge Executor
 # ONE verdict file, judge-inbox/<run_id>.json, on a branch named judge-run/<env>/<run_id>; this
 # workflow performs the writes with the service key from GitHub secrets:
 # merge_stories (live runs, cap 10, no chained merges), clustering_judge_log rows, the heartbeat
-# row for an empty run and the Discord digest of uncertain verdicts.
+# row for an empty run and a Discord alert for merges that failed twice (problems only).
 #
 # TRUST BOUNDARY (review P0): an inbox branch is untrusted input - whoever can push it controls
 # every file on it, including a copy of this workflow and of the executor. So this workflow is
@@ -70,6 +70,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_TEST_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_TEST_SERVICE_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          ALERT_ENV: test   # TEST alerts are titled [TEST]
         run: node scripts/clustering/process-judge-inbox.js execute "$RUNNER_TEMP/judge-inbox" test
 
       # PROD secrets are only handed to code from main.
@@ -79,6 +80,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          ALERT_ENV: prod
         run: node scripts/clustering/process-judge-inbox.js execute "$RUNNER_TEMP/judge-inbox" prod
 
       - name: Discord alert (on failure)

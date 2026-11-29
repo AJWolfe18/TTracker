@@ -20,7 +20,8 @@
  *      succeeds, everything else in one bulk insert) - the audit trail behind the admin Judge tab
  *      and the verdict memory of the candidate RPC (migration 106)
  *   3. the heartbeat row for a 0-candidate run
- *   4. one Discord digest of `uncertain` verdicts (non-blocking)
+ *   4. one Discord alert for merges that failed twice and were handed to the Judge tab
+ *      (non-blocking). The Judge's own `uncertain` verdicts do not post: Discord is for problems only.
  *
  * Idempotent per run_id: pairs already logged for this run are skipped, and what already MERGED
  * this run is read back from story_merge_audit (the authoritative record, written inside
@@ -32,7 +33,7 @@
  *         JUDGE_EXPECTED_ENV = test | prod   (the workflow derives it from the branch name; the
  *                                             file's own `environment` field must agree, and so
  *                                             must SUPABASE_URL - a prod file never runs on TEST)
- *         DISCORD_WEBHOOK_URL                (optional; digest is a no-op without it)
+ *         DISCORD_WEBHOOK_URL                (optional; the escalation alert is a no-op without it)
  *
  * A pair logged merged=false whose merge shows up in story_merge_audit later (a commit behind a lost
  * response) has its row corrected to merged=true on the next poll. Log inserts are re-sent only for
@@ -52,7 +53,7 @@
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { postDiscord, COLORS } from '../lib/discord.js';
+import { postDiscordReported, COLORS } from '../lib/discord.js';
 
 export const SCHEMA = 'judge-verdicts/v1';
 export const MERGE_CAP = 10;            // must match migration 101's v_merge_cap
@@ -179,14 +180,15 @@ export const deferredRationale = (reason, v, extra) => {
   return `deferred: chained merge (story ${extra} already merged this run) - ${v.rationale}`;
 };
 
-export function buildDigest(uncertain, { runId, env }) {
-  if (!uncertain.length) return null;
+/** Discord alert for merges that failed twice (escalated to `uncertain`); null when there are none. */
+export function buildEscalationAlert(escalated, { runId, env }) {
+  if (!escalated.length) return null;
   const where = env === 'prod'
     ? 'Review + resolve in the PROD admin Judge tab (uncertain filter): https://trumpytracker.com/admin.html'
     : 'Review + resolve in the TEST admin Judge tab (uncertain filter).';
-  const lines = uncertain.map((r) => `• #${r.story_id_a} vs #${r.story_id_b}  (conf ${r.confidence ?? 'n/a'}, sim ${r.centroid_sim ?? 'n/a'})\n    A: ${r.headline_a}\n    B: ${r.headline_b}\n    ↳ ${r.rationale}`);
+  const lines = escalated.map((r) => `• #${r.story_id_a} vs #${r.story_id_b}  (conf ${r.confidence ?? 'n/a'}, sim ${r.centroid_sim ?? 'n/a'})\n    A: ${r.headline_a}\n    B: ${r.headline_b}\n    ↳ ${r.rationale}`);
   return {
-    title: `🟡 Clustering Judge — ${uncertain.length} uncertain verdict(s) need review`,
+    title: `🟡 Clustering Judge — ${escalated.length} merge(s) failed twice, handed to the Judge tab`,
     description: `${where}\n\`${runId}\`\n\n${lines.join('\n\n')}`,
     color: COLORS.warning,
   };
@@ -274,9 +276,9 @@ async function pairFailedBefore(client, a, b, runId) {
   return r.ok && Array.isArray(r.json) && r.json.length > 0;
 }
 
-export async function executeVerdicts(doc, { client, env, discord = postDiscord, log = console.log }) {
+export async function executeVerdicts(doc, { client, env, discord = postDiscordReported, log = console.log }) {
   const { run_id: runId, dry_run: dryRun, verdicts } = doc;
-  const summary = { run_id: runId, env, dry_run: dryRun, verdicts: verdicts.length, merged: 0, deferred: 0, failed: 0, escalated: 0, transient: 0, recovered: 0, reconciled: 0, unconfirmed: 0, flipped: 0, skipped_logged: 0, logged: 0, heartbeat: false, digest_sent: false };
+  const summary = { run_id: runId, env, dry_run: dryRun, verdicts: verdicts.length, merged: 0, deferred: 0, failed: 0, escalated: 0, transient: 0, recovered: 0, reconciled: 0, unconfirmed: 0, flipped: 0, skipped_logged: 0, logged: 0, heartbeat: false, alert_sent: false };
 
   // Idempotency: what did an earlier attempt of this run already log?
   const existing = await client.get(`/clustering_judge_log?select=id,story_id_a,story_id_b,merged&run_id=eq.${encodeURIComponent(runId)}&limit=1000`);
@@ -317,7 +319,7 @@ export async function executeVerdicts(doc, { client, env, discord = postDiscord,
   let executed = mergedThisRun.size; // counts toward the cap, exactly as the DB counts it
   const bulk = [];
   const unconfirmed = []; // merge calls whose response never arrived readable
-  const uncertainForDigest = [];
+  const escalatedMerges = []; // merges that failed twice: a real problem, so they reach Discord
 
   for (const v of verdicts) {
     const key = pairKey(v.story_id_a, v.story_id_b);
@@ -348,8 +350,9 @@ export async function executeVerdicts(doc, { client, env, discord = postDiscord,
     }
 
     if (v.verdict !== 'merge') {
+      // The Judge's own `uncertain` verdicts wait in the admin Judge tab; they are not a problem, so no
+      // Discord post (Josh, November 29, 2026: Discord is for problems only).
       bulk.push(buildLogRow(v, { runId, dryRun }));
-      if (v.verdict === 'uncertain') uncertainForDigest.push(v);
       continue;
     }
 
@@ -434,7 +437,7 @@ export async function executeVerdicts(doc, { client, env, discord = postDiscord,
       // Second failure: stop retrying every run, hand it to a human as `uncertain` (settled memory).
       summary.escalated++;
       const row = buildLogRow(v, { runId, dryRun, verdict: 'uncertain', rationale: `escalated: merge failed twice (${reason}) - ${v.rationale}` });
-      bulk.push(row); uncertainForDigest.push({ ...v, rationale: row.rationale });
+      bulk.push(row); escalatedMerges.push({ ...v, rationale: row.rationale });
     } else {
       bulk.push(buildLogRow(v, { runId, dryRun, rationale: `failed: ${reason} - ${v.rationale}` }));
     }
@@ -461,8 +464,8 @@ export async function executeVerdicts(doc, { client, env, discord = postDiscord,
   if (!(await insertLogRows(client, bulk, log))) throw new Error(`bulk log insert of ${bulk.length} rows failed`);
   summary.logged += bulk.length;
 
-  const digest = buildDigest(uncertainForDigest, { runId, env });
-  if (digest) summary.digest_sent = await discord(digest);
+  const alert = buildEscalationAlert(escalatedMerges, { runId, env });
+  if (alert) summary.alert_sent = await discord(alert);
 
   log(`done ${JSON.stringify(summary)}`);
   return summary;

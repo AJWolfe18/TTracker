@@ -8,19 +8,21 @@ workflow failure steps, which `curl` the same webhook from YAML.
 
 ## What pings
 
+**Discord is for problems only** (Josh, November 29, 2026: "i only want alerts for issues, basically"). An alert means something is broken or stuck and needs a person. Good news (new rows, new drafts) never posts; review queues post one weekly reminder. Before adding an alert, check it is a problem, not a status update.
+
 | Alert | Sent by | When | Color |
 |---|---|---|---|
 | Pipeline failed | `Discord alert (on failure)` step in every scheduled workflow: RSS Tracker PROD + TEST, Track Pardons, Judge Executor, and (ADO-349, same step copied from Track Pardons) Track Executive Orders, SCOTUS Tracker, Pipeline Skips Cleanup; RSS Health Check alerts when its silence check cannot run | the job fails or is cancelled | red |
-| New work landed (ADO-577) | `executive-orders-tracker-supabase.js`, `ingest/doj-pardons-scraper.js`, `scotus/fetch-cases.js` | a fetch inserts at least one new row; SCOTUS also posts when a later decision lands on an existing case and re-queues it (ADO-603) | blue |
-| Waiting for review (ADO-577) | `monitoring/alert-needs-review.js --domain scotus\|eo\|pardons`, last step of the three fetch workflows | see "Review queue rules" below | amber |
+| SCOTUS decision landed on a held case (ADO-603) | `scotus/fetch-cases.js` | a later decision landed on a case that is on admin hold, so the agent will not re-enrich it. (New cases and re-queued cases post nothing since November 29, 2026: they fix themselves; so do new EOs and pardons.) | amber |
+| Waiting for review, weekly (ADO-577) | `monitoring/alert-needs-review.js --domain scotus\|eo\|pardons`, last step of the three fetch workflows | once a week (normally Monday, Central time) while anything is still flagged; see "Review queue rules" below | amber |
 | Stories agent flagged its copy (ADO-602) | `monitoring/alert-needs-review.js --domain stories`, in RSS Pipeline Health Check (main only; the same once-a-day run as ingest health) | a completed Stories log row with `needs_manual_review = true`, created yesterday 06:00 UTC to today 06:00 UTC; see rule 2b | amber |
 | Routine went silent (ADO-586, ADO-624) | `monitoring/alert-routine-silence.js`, in RSS Pipeline Health Check | Judge log older than 12h, Stories log older than 6h; SCOTUS, EO, Pardons and Election front older than 30h (SCOTUS and EO count weekday hours only). EO and fronts read `routine_heartbeats` (migration 129), one row per run | red |
 | RSS ingest health (ADO-597) | `monitoring/alert-ingest-health.js`, in RSS Pipeline Health Check (main only; once a day on the `workflow_dispatch` run the Netlify function `health-check-trigger` starts at 13:23 UTC, or a manual run; GitHub's scheduled and push runs skip, ADO-639) | no article from the last 24h stored `content`, articles with an empty excerpt, an active feed's source silent for `FEED_SILENT_DAYS` (default 7), feeds failing every fetch (5+ in a row, retried daily), or a working feed whose newest item is older than that window (ADO-625) | amber (red if every read failed) |
 | Netlify trigger failed (ADO-637, ADO-639) | `netlify/functions/rss-prod-trigger.mjs` ("RSS PROD trigger (Netlify) failed", every 2 hours until fixed) and `netlify/functions/health-check-trigger.mjs` ("RSS health check trigger (Netlify) failed", daily until fixed), on the published PROD deploy | GitHub did not start the workflow (expired token, wrong scope, GitHub down) or Netlify's deploy context is unknown; status code and a fixed reason only. Fixes: `docs/guides/rss-prod-external-trigger.md` (Troubleshooting) | red |
 | Daily health check ran from the backup run (ADO-639, ADO-645) | "Discord alert (daily checks ran from the backup run)" step in RSS Pipeline Health Check (main, scheduled runs only) | a scheduled run after 14:00 UTC offered to do the daily checks ("Daily run watchdog", `DAILY_CHECK_FALLBACK=1`) and its ingest health check or Stories digest got the day's claim (`daily_check_claims`): the Netlify start never ran, or its check did not finish (claim failed, or stuck at running for 30 minutes). Once per day: a later run finds the claim taken. Not sent when the claim cannot be read | amber |
 | Homepage refresh failed / fell behind (ADO-638) | `maintenance/refresh-tracker.js`, the last step of all five pipeline workflows (RSS PROD + TEST, SCOTUS, Pardons, EO; TEST runs titled [TEST]) | failed: `refresh_tracker_derived` errored, so the homepage main line and counters are stale (says how many stories earlier batches already updated). Fell behind: the 4-minute budget ran out with rows still pending; the next run continues. Also a `pipeline_skips` row (`tracker_refresh` / `refresh_failed` or `refresh_behind`). Repeats every run until fixed | red / amber |
-| Judge uncertain verdicts (ADO-583) | `clustering/execute-judge-verdicts.js` | the Judge left verdicts it was unsure of for the admin Judge tab | amber |
-| Social drafts waiting (ADO-572) | `social/draft-posts.js` | new drafts need approval in the admin Social tab | amber |
+| Judge merge failed twice (ADO-583) | `clustering/execute-judge-verdicts.js` | a merge failed on two runs and was handed to the admin Judge tab as `uncertain`. (The Judge's own `uncertain` verdicts post nothing since November 29, 2026; they wait in the Judge tab. Social drafts post nothing either; they wait in the Social tab.) | amber |
+| Pardons recheck found a status change (ADO-524) | the Pardons cloud agent, `docs/features/pardons-claude-agent/prompt-v1.md` Step 6.5f | the post-pardon recheck published a new status (for example `re_offended`) on a pardon without human review; this post is the only notice. Kept on November 29, 2026 pending Josh's call on whether it counts as a problem | plain message |
 
 A run with nothing to say posts nothing. Manual-only workflows (Enrich Single Story, the manual
 article workflows, Test Secrets) have no failure alert: whoever dispatched them is watching.
@@ -32,22 +34,27 @@ September 25, 2026.) `postDiscord` never throws and never changes the caller's e
 Discord outage cannot turn a good ingest red. Each webhook POST is aborted after 10 seconds (Codex,
 October 2, 2026), so a hung Discord connection cannot hold a pipeline step until the job timeout; a
 timeout counts as not delivered. But when an alert that matters is not delivered:
-- New-work alerts use `postDiscordReported`: one stderr line plus a GitHub Actions error annotation
+- One-off problem alerts (homepage refresh, SCOTUS held case, Judge merge failed twice) use
+  `postDiscordReported`: one stderr line plus a GitHub Actions error annotation
   on the run, so a green run shows it. In Actions a missing `DISCORD_WEBHOOK_URL` counts as not
   delivered. Local runs without the secret stay silent.
 - The review-queue check exits 1 when an alert was due and not delivered. Its workflow step is
   `continue-on-error`, so the step goes red and the job stays green.
 - A check that cannot run at all (no credentials, failed query) posts its own "could not run" message.
 
-**2. Review queue rules.** (Josh, September 25, 2026.) A flagged enrichment is one the agent marked
+**2. Review queue rules.** (Josh, September 25, 2026; weekly only since November 29, 2026.) A flagged enrichment is one the agent marked
 `needs_manual_review` (SCOTUS, EO) or `needs_review` (pardons) and nobody has reviewed yet.
 - **Nothing ages out.** The queue is every still-flagged row, whatever its age. It leaves the queue
   only when it is reviewed in admin.
-- **Recent flags ping every run.** A flag from the last 7 days (`ALERT_WINDOW_HOURS`, default 168)
-  makes the run post, so a late or skipped workflow run cannot lose it. Flags from the last 26 hours
-  are marked NEW.
-- **Older flags ping weekly.** If only older flags are open, the reminder posts on Mondays (Central
-  time) and stays quiet the rest of the week. Every message says how many older flags are open.
+- **Weekly only.** The queue posts once a week (weeks run Monday to Sunday, Central time): the first
+  run of the week that finds anything flagged posts, normally Monday's, and later runs that week stay
+  quiet however new a flag is. A weekly claim in `daily_check_claims` (`review_scotus`, `review_eo`,
+  `review_pardons`, keyed by the week's Monday) does this, so a skipped Monday run is caught up by the
+  next run, and a reminder Discord did not accept is retried (code review, November 29, 2026). A flagged write-up is already public (SCOTUS, EO) or held (pardons), so
+  nothing is broken: it is a to-do, not an alarm (Josh, November 29, 2026). Flags from the last 7 days
+  (`ALERT_WINDOW_HOURS`, default 168) are marked NEW; every message says how many have waited longer.
+  Until November 29, 2026 a flag from the last 7 days posted on every run, which made the same EO
+  ping daily for weeks.
 - **Why weekly and not every run:** on September 25, 2026 PROD had 36 published SCOTUS cases with
   low-confidence flags dating back to April. Posting all of them on every run (twice a day for
   SCOTUS) would train everyone to ignore the channel. Letting them age out after 7 days (the first
@@ -110,4 +117,4 @@ title with `[TEST]` and links the TEST site's admin.
 - `scripts/monitoring/alert-needs-review.js` (queue rules, `isReminderDay`, the Stories daily digest)
 - Tests: `npm run qa:alerts` (`scripts/tests/discord-alerts.test.mjs`), part of `qa:smoke`
 
-_Last updated: November 25, 2026_
+_Last updated: November 29, 2026_
