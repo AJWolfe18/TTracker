@@ -134,17 +134,27 @@ await test('scraper: a refused insert writes a skip row and fails the run; a com
 await test('preflight: lists districts and companies migration 148 would miss, and nothing else', () => {
   const clean = preflight148({
     districts: ['Southern Florida', 'District of Idaho', 'N/A', 'Army'],
-    people: [{ source_key: '8a0f9dfada56e53a', recipient_name: 'HDR Global Trading Limited' }, { source_key: 'k1', recipient_name: 'Jane Roe' }],
+    people: [
+      { source_system: 'doj_opa', source_key: '8a0f9dfada56e53a', recipient_name: 'HDR Global Trading Limited' },
+      { source_system: 'doj_opa', source_key: 'k1', recipient_name: 'Jane Roe' },
+    ],
   });
   assert.deepEqual(clean, { uncoveredDistricts: [], uncoveredCompanies: [] });
   const missing = preflight148({
     districts: ['1. Eastern Texas 2. District of Minnesota', 'Northern Alaska'],
-    people: [{ id: 7, source_key: 'new', recipient_name: 'New Trucking LLC' }],
+    people: [
+      { id: 7, source_system: 'doj_opa', source_key: 'new', recipient_name: 'New Trucking LLC' },
+      // Codex round 2: listed key, but the migration also needs the exact name and source_system
+      { id: 39, source_system: 'doj_opa', source_key: '8a0f9dfada56e53a', recipient_name: 'HDR Global Trading, Limited' },
+      { id: 43, source_system: 'manual', source_key: '1ff3ff5cb60339ed', recipient_name: 'Ozy Media, Inc.' },
+    ],
   });
   assert.deepEqual(missing.uncoveredDistricts, [
     { value: '1. Eastern Texas 2. District of Minnesota', normalized: '1. Eastern District of Texas; 2. District of Minnesota' },
   ]); // "Northern Alaska" is kept as written by the normalizer, so the SQL check flags it instead
-  assert.deepEqual(missing.uncoveredCompanies.map((c) => c.recipient_name), ['New Trucking LLC']);
+  assert.deepEqual(missing.uncoveredCompanies.map((c) => c.recipient_name),
+    ['New Trucking LLC', 'HDR Global Trading, Limited', 'Ozy Media, Inc.']);
+  assert.equal(migration148Lists(M148).companySourceSystem, 'doj_opa'); // read from the migration's UPDATE
 });
 
 await test('migration 148: the final check uses the same company-name pattern', () => {

@@ -136,3 +136,28 @@ A cosmetic bug: three problems in the pardons data that the DOJ scraper brings i
 - Does failing the run on any refused insert create a run that stays red forever? Example: a `uq_pardons_action` collision when DOJ re-punctuates a name, giving a new source_key with the same slug and date. Is red the right outcome there?
 - Can the per-court regex reject a real court name the normalizer produces? Check the "the" territories, "District of Columbia Superior Court", and military courts.
 - Does the preflight's CLI path and JSON parsing hold up?
+
+## Round 3 (after Codex round 2: two P2s in the preflight, no P1)
+
+**Review range for round 3:** `4d2a4b9..HEAD`.
+
+**P2-1: the preflight checked companies on source_key only.** The migration also requires `source_system` and the exact name.
+- The preflight now selects `source_system` too.
+- It matches the same tuple as the migration's UPDATE: (source_system, source_key, recipient_name).
+- The source_system it compares with is read from the migration's own UPDATE by the same parser that reads the VALUES lists (`migration148Lists().companySourceSystem`). The parser throws if the UPDATE's shape changes, so the two cannot drift.
+- Tests:
+  - Codex's case: `HDR Global Trading, Limited` with its original key.
+  - A listed key under `source_system = 'manual'`.
+  - Both are now reported as missing companies.
+
+**P2-2: the CLI path was hardcoded to a transient npx-cache hash.**
+- The preflight uses `SUPABASE_CLI` first, then the path CLAUDE.md documents.
+- If neither exists, it exits 2 and names both paths.
+- No other script in the repo resolves the CLI, so there was no helper to reuse.
+- Checked by hand:
+  - a bad `SUPABASE_CLI` falls back to the documented path;
+  - with both missing, it exits 2.
+
+**Run on November 29, 2026:** preflight TEST PASS and PROD PASS.
+
+**Tests:** qa:pardons-data-quality (10 + 18), qa:pardons-parser (23) and qa:smoke all pass.
