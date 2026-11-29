@@ -43,13 +43,16 @@
 --     never reach the last ones once the pass outgrows a run's time). When a pass
 --     ends, the next one starts 7 days later; until then a call returns at once
 --     (more_pending = false). p_force = true starts a new pass now.
---   - No long lock waits: each story is its own sub-block. It first takes all the
---     story's changeable rows at once with NOWAIT; any that another transaction
---     holds (a merge, an admin edit) undoes and skips the whole story
---     (stories_skipped), done in the next pass. lock_timeout 500 ms covers the
---     rest (an article attaching right now). A story with over 1,000 rows to
---     change is left for a hand-run with NULL limits (big_stories_skipped; PROD's
---     largest has 160), so one story's write stays small. The cursor
+--   - Safe next to merges: before writing a story it takes the story row lock
+--     that merge_stories and unmerge_story take before they move articles
+--     (migrations 102, 105, 107), with NOWAIT. So membership cannot change under
+--     the write, and a story a merge holds is skipped, not waited for.
+--   - No long lock waits: each story is its own sub-block, and the function runs
+--     with lock_timeout 500 ms for any other lock (an article an admin edit
+--     holds). A busy story is undone as a whole and skipped (stories_skipped),
+--     done in the next pass. A story with over 1,000 rows to change (counted with
+--     a LIMIT, no locks) is left for a hand-run with NULL limits
+--     (big_stories_skipped; PROD's largest has 160), so one story's write stays small. The cursor
 --     row is seeded here and taken with SKIP LOCKED: a second caller gets
 --     busy = true at once. So a lock can never push a call toward the ~8 s limit.
 --   - Per call: at most p_max_stories stories looked at, stopping after p_max_ms
@@ -182,17 +185,20 @@ BEGIN
     v_seen  := v_seen + 1;
     v_after := v_story_id;
 
-    BEGIN
-      -- First take every row a retirement could change, in one statement and without waiting
-      -- (NOWAIT), so lock waits cannot add up across a story's articles.
-      SELECT COUNT(*) INTO v_todo FROM (
-        SELECT 1 FROM public.article_story x JOIN public.articles a ON a.id = x.article_id
-         WHERE x.story_id = v_story_id AND (a.embedding_v1 IS NOT NULL OR a.embedding_retired_at IS NULL)
-           FOR UPDATE OF a NOWAIT) todo;
+    -- Rows a retirement could change, counted only up to the cap (no locks, bounded work).
+    SELECT COUNT(*) INTO v_todo FROM (
+      SELECT 1 FROM public.article_story x JOIN public.articles a ON a.id = x.article_id
+       WHERE x.story_id = v_story_id AND (a.embedding_v1 IS NOT NULL OR a.embedding_retired_at IS NULL)
+       LIMIT c_max_story_rows + 1) todo;
 
+    BEGIN
       IF v_todo > c_max_story_rows AND p_max_ms IS NOT NULL THEN
         big_stories_skipped := big_stories_skipped + 1;
       ELSIF v_todo > 0 THEN
+        -- The lock merge_stories and unmerge_story take on a story before they move its
+        -- articles (migrations 102, 105, 107). Holding it, no merge can change this story's
+        -- membership under the statement below; if one holds it now, skip (NOWAIT).
+        PERFORM 1 FROM public.stories WHERE id = v_story_id FOR UPDATE NOWAIT;
         -- The rule and the write in one statement: the whole story, or none of it.
         WITH members AS (
           SELECT a.id,
@@ -231,7 +237,8 @@ BEGIN
         articles_stamped   := articles_stamped + v_stamped;
       END IF;
     EXCEPTION WHEN lock_not_available THEN
-      -- Busy article: this story's write is undone as a whole and waits for the next pass.
+      -- A merge holds the story, or an article stayed locked past lock_timeout: this story's
+      -- write is undone as a whole and waits for the next pass.
       stories_skipped := stories_skipped + 1;
     END;
 
