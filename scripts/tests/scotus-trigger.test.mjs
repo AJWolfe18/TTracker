@@ -57,15 +57,15 @@ assert.equal(TOKEN_ENV, 'RSS_TRIGGER_GITHUB_TOKEN', 'same token as the other tri
   assert.ok(guard.length > 0 && workflow.indexOf('  backup_guard:') < workflow.indexOf('  scotus_pipeline:'));
   // the guard runs only for scheduled runs, and obeys the kill switch too
   assert.match(guard, /if: github\.event_name == 'schedule' && github\.ref == 'refs\/heads\/main' && vars\.ENABLE_PROD_SCHEDULES == 'true'/);
-  assert.match(guard, /date -u -d '20 hours ago'/);
+  // The look-back must find that day's Netlify run (2 hours before the cron is due) and never the
+  // previous day's (26 hours before): the reasoning is in the schedule block above.
+  const lookBack = Number(/date -u -d '(\d+) hours ago'/.exec(guard)?.[1]);
+  assert.ok(lookBack > 2 && lookBack < 26, `look-back ${lookBack} h must be over 2 and under 26`);
+  // the fake gh below ignores its arguments, so the run filter is checked here
   assert.match(guard, /--workflow scotus-tracker\.yml --branch main/);
   assert.match(guard, /--event workflow_dispatch --created ">=\$since"/);
-  // Only a finished, successful dispatch counts: one still running could fail and the fetch be missed.
-  // The price: a cron run that arrives while the Netlify run is still going runs too (a harmless fetch,
-  // one duplicate flag alert). Of those, only a run whose fetch step succeeded counts (the bash run
-  // below covers skip_fetch and the fail-open paths).
-  assert.match(guard, /select\(\.status == "completed"\) \| \.databaseId/, 'only finished dispatches are looked at');
-  assert.match(guard, /run_pipeline=false/);
+  // What the script decides from the list (only finished dispatches whose fetch step succeeded count,
+  // run_pipeline=false to skip) is tested by running it in bash below, so its text is not asserted.
   assert.match(pipeline, /needs: backup_guard/);
   // The pipeline: kill switch + branch lock for every event (so dispatched runs need no `scheduled`
   // input). A scheduled run needs the guard's yes, or a guard that did not succeed: the guard fails

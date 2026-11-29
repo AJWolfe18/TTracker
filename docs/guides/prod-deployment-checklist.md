@@ -85,6 +85,21 @@ Before merging feature PR to main:
 
 ---
 
+## Post-Merge: PROD Acceptance Checks
+
+Cards whose ACs can only be proven on PROD (run times, timeouts, dispatch times, once-a-day claims) are
+checked with **`npm run verify:prod`** (ADO-651). It reads GitHub run logs only (no database, no keys;
+needs `gh auth login`) and prints PASS / FAIL / WAIT per AC. WAIT means not enough PROD runs yet and
+exits 0; any FAIL exits 1.
+
+1. [ ] Add the shipped card to `CARDS` in `scripts/qa/verify-prod.mjs`, with its run source and the time
+   its code reached PROD. A new kind of check also needs a function in `scripts/lib/prod-checks.js`
+2. [ ] Run `npm run verify:prod` over the next runs/days; record the evidence on the card
+3. [ ] Close the card when all its checks PASS, and delete its `CARDS` entries
+4. [ ] After fixing a FAIL (for example a missed day), move the card's `since` past the failure
+
+---
+
 ## Post-Merge: Feature Flag Flip
 
 After code is deployed to PROD (flag OFF):

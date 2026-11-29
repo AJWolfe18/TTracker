@@ -26,6 +26,9 @@ const STEPS = [
   { key: 'aging', step: 'aging', job: { fn: 'age_story_lifecycle_states', args: { p_max_rows: 2000, p_max_ms: 3000 } } },
 ];
 
+/** The step names the run's stats print (npm run verify:prod checks each one ran). */
+export const MAINTENANCE_STEPS = STEPS.map(({ step }) => step);
+
 // The housekeeping never takes more than a minute of the run.
 const MAX_BUDGET_MS = 60 * 1000;
 
