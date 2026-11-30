@@ -173,7 +173,9 @@ test('Tracker refresh: after a single merge/unmerge, and once per Combine batch 
   assert.match(mergeFn, /const inBatch = fromStoriesCombine \|\| body\.via === 'judge_bulk'/);
   assert.match(mergeFn, /inBatch \? undefined : await refreshTracker\(supabase\)/);
   assert.match(mergeFn, /action === 'refresh'/);
-  assert.match(adminHtml, /invokeMerge\(\{ action: 'refresh' \}\)/);
+  // ADO-656: the page's write queue sends that one refresh when it empties (Combine and Judge batches alike).
+  assert.match(helperSrc[1], /function createWriteQueue[\s\S]*?send\(\{ action: 'refresh' \}\)/);
+  assert.match(helperSrc[1], /if \(via\) queue\.needsRefresh\(invokeMerge\)/);
 });
 
 test('the Combine dialog goes through admin-judge-merge, one merge per story (no new batch endpoint)', () => {
@@ -185,7 +187,7 @@ test('the Combine dialog goes through admin-judge-merge, one merge per story (no
   assert.match(modal[0], /runMergeJobs\(\s*plan\.toMerge\.map/);
   assert.match(modal[0], /busyRef\.current/);
   assert.match(adminHtml, /async function invokeAdminJudgeMerge[\s\S]*?functions\.invoke\('admin-judge-merge'/);
-  assert.match(helperSrc[1], /for \(const job of jobs\)/);
+  assert.match(helperSrc[1], /jobs\.map\(job => queue\.push\(/);
 });
 
 test('Stories tab refreshes the list and Home\'s Judge count after a combine', () => {

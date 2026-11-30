@@ -1770,7 +1770,8 @@
             not_merged: 'That story is not currently merged away',
             snapshot_mismatch: 'The merge snapshot does not match the current tombstone — needs a manual look',
             snapshot_changed: 'The merge record changed mid-request — refresh and try again',
-            survivor_moved: 'The surviving story was later merged into another story — undo that newer merge first'
+            survivor_moved: 'The surviving story was later merged into another story — undo that newer merge first',
+            earlier_no_reply: 'An earlier merge on one of these stories got no reply, so nothing was sent; reload the Judge list to check, then try again'
         };
         const mergeReasonText = (reason) => MERGE_REASON_TEXT[reason] || reason || 'unknown reason';
 
@@ -1856,55 +1857,77 @@
         const MERGE_RESULT_COLOR = { merged: '#4ade80', already: '#94a3b8', skipped: '#94a3b8', not_run: '#fbbf24', failed: '#f87171', unknown: '#fbbf24' };
         const MERGE_RETRY_KINDS = ['failed', 'unknown', 'not_run'];
 
-        // ADO-656: the merge runner shared by the Stories tab Combine and the Judge tab "Merge selected".
-        // One audited admin-judge-merge 'merge' call per job, strictly one after another, so pairs that share
-        // a story never race. A failure never stops the rest. jobs: [{ key, survivorId, loserId }].
-        // via ('stories_combine' | 'judge_bulk') tells admin-judge-merge which screen asked and makes it skip its
-        // per-merge Tracker refresh; the runner sends one 'refresh' after the batch instead, whenever it sent
-        // any merge (a merge with no reply may still have landed).
-        // runExclusive(storyIds, task) holds back anything else touching the same stories while a merge runs
-        // (see createStoryLock); the default just runs the task.
-        // A merge with no reply has an unknown result: its stories stay locked until the batch ends (the lock task
-        // itself waits, so nothing queued behind it can slip in first), and later pairs in the batch that touch
-        // them are not run. After the batch, nothing more can be known without polling: the row says to reload.
-        async function runMergeJobs(jobs, { invokeMerge, via, runExclusive = (ids, task) => task(), onStart, onResult }) {
-            const results = [];
-            const unsure = new Set(); // stories whose merge got no reply
-            let releaseUnsure;
-            const batchDone = new Promise(resolve => { releaseUnsure = resolve; });
-            let sentMerge = false;
-            try {
-                for (const job of jobs) {
-                    const { key, survivorId, loserId } = job;
-                    const blocked = [survivorId, loserId].find(id => unsure.has(id));
-                    let row;
-                    if (blocked != null) {
-                        row = { id: loserId, kind: 'not_run', text: `Not run: an earlier merge of #${blocked} in this batch got no reply. Reload to check, then try again.` };
-                    } else {
-                        // The row comes back as soon as the merge answers; the lock is released later for 'unknown'.
-                        row = await new Promise((resolve, reject) => {
-                            runExclusive([survivorId, loserId], async () => {
-                                onStart?.(job);
-                                sentMerge = true;
-                                const result = await mergeOnce(job, invokeMerge, via);
-                                if (result.kind === 'unknown') {
-                                    unsure.add(survivorId);
-                                    unsure.add(loserId);
-                                }
-                                resolve(result);
-                                if (result.kind === 'unknown') await batchDone;
-                            }).catch(reject);
-                        });
-                    }
-                    row = { ...row, key, survivorId, loserId };
-                    results.push(row);
-                    onResult?.(row);
+        // ADO-656: every admin-judge-merge write on the page (Judge "Merge selected" and row merge/dismiss, the
+        // Manual Merge card, unmerge, the Stories tab Combine) goes through one queue: one write at a time, in click
+        // order. A write waits only for the write in front of it, so nothing can deadlock.
+        // A write that got no reply leaves its two stories "unsure": a later write touching one of them is refused
+        // when it reaches the front (never waits) until a Judge list load that started after the mark.
+        // When the queue empties, one Tracker refresh is sent (not waited for) if a batch merge went out since the
+        // last one (via set: it skips its own).
+        function createWriteQueue() {
+            const unsure = new Map(); // story id -> when its merge got no reply (ms)
+            let tail = Promise.resolve();
+            let pending = 0;          // writes queued or running
+            let refreshWith = null;   // invokeMerge of a batch merge sent since the last refresh
+
+            const finish = () => {
+                if (--pending > 0 || !refreshWith) return;
+                const send = refreshWith;
+                refreshWith = null;
+                send({ action: 'refresh' }).catch(() => { /* the next pipeline run refreshes anyway */ });
+            };
+
+            const queue = {
+                isUnsure: (id) => unsure.has(id),
+                markUnsure(ids) { ids.forEach(id => unsure.set(id, Date.now())); },
+                // A Judge list load that started at startedAt shows those stories' state after the no-reply.
+                clearUnsureBefore(startedAt) { for (const [id, at] of unsure) if (at < startedAt) unsure.delete(id); },
+                needsRefresh(invokeMerge) { refreshWith = invokeMerge; },
+                // task() runs after every write queued before it. If one of storyIds is unsure by then, it is not run
+                // and refused(storyId) is the result instead. A task that throws a no-reply error marks its stories.
+                push(storyIds, task, refused) {
+                    pending++;
+                    const run = tail.then(async () => {
+                        const blocked = storyIds.find(id => unsure.has(id));
+                        if (blocked != null) return refused(blocked);
+                        try {
+                            return await task();
+                        } catch (err) {
+                            if (err?.noReply) queue.markUnsure(storyIds);
+                            throw err;
+                        }
+                    });
+                    tail = run.then(finish, finish);
+                    return run;
                 }
-            } finally {
-                releaseUnsure();
-            }
-            if (via && sentMerge) {
-                try { await invokeMerge({ action: 'refresh' }); } catch (_) { /* the next pipeline run refreshes anyway */ }
+            };
+            return queue;
+        }
+
+        // ADO-656: the merge runner shared by the Stories tab Combine and the Judge tab "Merge selected".
+        // Queues one audited admin-judge-merge 'merge' call per job (all at once, so the batch stays together in
+        // click order) and reports each result as it lands. A failure never stops the rest.
+        // jobs: [{ key, survivorId, loserId }]. via ('stories_combine' | 'judge_bulk') tells admin-judge-merge which
+        // screen asked and makes it skip its per-merge Tracker refresh; the queue sends one when it empties.
+        async function runMergeJobs(jobs, { invokeMerge, via, queue = createWriteQueue(), onStart, onResult }) {
+            const runs = jobs.map(job => queue.push(
+                [job.survivorId, job.loserId],
+                async () => {
+                    onStart?.(job);
+                    if (via) queue.needsRefresh(invokeMerge);
+                    const row = await mergeOnce(job, invokeMerge, via);
+                    if (row.kind === 'unknown') queue.markUnsure([job.survivorId, job.loserId]);
+                    return row;
+                },
+                (blocked) => ({ id: job.loserId, kind: 'not_run', text: `Not run: an earlier merge on #${blocked} got no reply. Reload the Judge list to check, then try again.` })
+            ));
+            const results = [];
+            for (let i = 0; i < jobs.length; i++) {
+                const { key, survivorId, loserId } = jobs[i];
+                const row = await runs[i].catch(err => ({ id: loserId, kind: 'failed', text: `Failed: ${err.message}` }));
+                results.push({ ...row, key, survivorId, loserId });
+                // A bug in one row's display must not stop the rest from being reported.
+                try { onResult?.(results[i]); } catch (err) { console.error('Merge result display failed:', err); }
             }
             return results;
         }
@@ -1936,20 +1959,6 @@
                     : { id: loserId, kind: 'not_run', text: `#${survivorId} was already merged into #${into}, so nothing was written` };
             }
             return classifyMergeResult(loserId, reply);
-        }
-
-        // ADO-656: per-story lock for the Judge tab. lock(storyIds, task) runs task once every earlier task that
-        // touches any of those stories has finished; tasks on unrelated stories run side by side.
-        function createStoryLock() {
-            const tails = new Map(); // story id -> promise that settles when the last task on it is done
-            return (ids, task) => {
-                const keys = [...new Set(ids)];
-                const run = Promise.all(keys.map(id => tails.get(id))).then(task);
-                const settled = run.then(() => {}, () => {});
-                keys.forEach(id => tails.set(id, settled));
-                settled.then(() => keys.forEach(id => { if (tails.get(id) === settled) tails.delete(id); }));
-                return run;
-            };
         }
 
         // ADO-656: what the Judge tab's "Merge selected" confirm list shows, assuming each pair goes through.
@@ -2002,12 +2011,14 @@
 
         // One admin-judge-merge call, with the server's error detail when it sends one. Shared by the
         // Stories tab Combine and the Judge tab.
-        // A call that never answers becomes an error after 90 seconds (marked noReply: the server may still finish
-        // it), so a stuck request can't hold the Judge tab's story lock (and every row queued behind it) forever.
+        // A call that never answers becomes an error (marked noReply: the server may still finish it), so a stuck
+        // request can't hold the page's write queue forever: 90 seconds for a write, 15 for a read-only preview
+        // (the lost-reply re-check runs inside the queue slot, so it must not hold it for long too).
         async function invokeAdminJudgeMerge(supabase, password, body) {
+            const seconds = body.action === 'preview' ? 15 : 90;
             let timer;
             const noReply = new Promise((_, reject) => {
-                timer = setTimeout(() => reject(Object.assign(new Error('No reply after 90 seconds'), { noReply: true })), 90000);
+                timer = setTimeout(() => reject(Object.assign(new Error(`No reply after ${seconds} seconds`), { noReply: true })), seconds * 1000);
             });
             const { data, error: fnError } = await Promise.race([
                 supabase.functions.invoke('admin-judge-merge', { headers: { 'x-admin-password': password }, body }),
@@ -2042,12 +2053,13 @@
             return { byId, frontsChecked };
         }
 
-        // ADO-656: one lock for the whole page. Every admin-judge-merge write (Judge rows, the Manual Merge card,
-        // unmerge, Stories tab Combine) takes it, so writes that share a story run one after another, even if
-        // the Judge tab is left and reopened while a batch is still running.
-        const judgeStoryLock = createStoryLock();
+        // ADO-656: the page's one write queue (see createWriteQueue). Module level, so leaving and reopening the
+        // Judge tab mid-batch keeps the order.
+        const mergeWriteQueue = createWriteQueue();
+        // What a write refused by the queue (an earlier write on that story got no reply) returns to the popups.
+        const refusedReply = (storyId) => ({ ok: false, reason: 'earlier_no_reply', story_id: storyId });
 
-        // ADO-656: the Judge rows' background work, page-wide like the lock, so a Judge tab reopened mid-batch
+        // ADO-656: the Judge rows' background work, page-wide like the queue, so a Judge tab reopened mid-batch
         // still shows which rows are queued or merging. status: row id -> { kind, text }.
         const judgeRowWork = {
             inFlight: new Set(), // row ids queued or running (sync double-click guard)
@@ -2068,6 +2080,7 @@
             const [loadError, setLoadError] = useState(null);
             const [keeperId, setKeeperId] = useState(null);
             const [running, setRunning] = useState(false);
+            const [queued, setQueued] = useState(false);    // waiting behind other merges on the page (ADO-656)
             const [results, setResults] = useState(null);   // null until Combine starts
             const busyRef = useRef(false);                  // sync double-click guard (state updates are async)
 
@@ -2117,13 +2130,14 @@
                 if (busyRef.current || !plan || plan.blocker || results) return;
                 busyRef.current = true;
                 setRunning(true);
+                setQueued(true);
                 const out = [];
                 setResults([]);
                 // The shared runner (also the Judge tab's "Merge selected"): one merge at a time, a failure
                 // on one story does not stop the rest, every reply is shown as it lands, and one Tracker refresh follows the batch.
                 await runMergeJobs(
                     plan.toMerge.map(s => ({ key: s.id, survivorId: plan.keeper.id, loserId: s.id })),
-                    { invokeMerge, via: 'stories_combine', runExclusive: judgeStoryLock, onResult: (row) => { out.push(row); setResults([...out]); } }
+                    { invokeMerge, via: 'stories_combine', queue: mergeWriteQueue, onStart: () => setQueued(false), onResult: (row) => { out.push(row); setResults([...out]); } }
                 );
                 for (const sk of plan.skipped) out.push({ id: sk.id, kind: 'skipped', text: sk.text });
                 setResults([...out]);
@@ -2217,8 +2231,10 @@
                                 <>
                                     <div className="combine-hint">
                                         {running
-                                            ? `Combining into #${plan.keeper.id}... ${doneCount} of ${plan.toMerge.length} done.`
-                                            : `Finished: ${counts.merged || 0} merged, ${(counts.already || 0) + (counts.skipped || 0)} already merged or skipped, ${notDone} not done${counts.unknown ? ` (${counts.unknown} with no reply: reload to check)` : ''}.`}
+                                            ? (queued && doneCount === 0
+                                                ? 'Waiting for other merges on this page (for example a Judge tab batch) to finish first...'
+                                                : `Combining into #${plan.keeper.id}... ${doneCount} of ${plan.toMerge.length} done.`)
+                                            : `Finished: ${counts.merged || 0} merged, ${(counts.already || 0) + (counts.skipped || 0)} already merged or skipped, ${notDone} not done${counts.unknown ? ` (${counts.unknown} with no reply: reload the Judge list to check)` : ''}.`}
                                     </div>
                                     <div className="combine-list">
                                         {results.map(r => (
@@ -8248,10 +8264,10 @@
             const [unmergeRow, setUnmergeRow] = useState(null);
             const manualBusyRef = useRef(false);
 
-            // ADO-656: tick boxes + background merges/dismisses on the list rows. A row being worked on is
-            // locked on its own; the rest stay clickable, and the list is not reloaded under the cursor (↻ does).
-            // Pairs sharing a story run one after another through judgeStoryLock; row statuses live in judgeRowWork
-            // (both page-wide) and this tab mirrors them.
+            // ADO-656: tick boxes + background merges/dismisses on the list rows. A click queues its write on
+            // mergeWriteQueue (one write at a time, in click order) and only that row shows Queued…/Merging…; the
+            // rest stay clickable, and the list is not reloaded under the cursor (↻ does). Row statuses live in
+            // judgeRowWork (page-wide) and this tab mirrors them.
             const [selected, setSelected] = useState(() => new Set()); // ticked row ids
             const [rowStatus, setRowStatus] = useState(() => judgeRowWork.status);
             const [confirmRows, setConfirmRows] = useState(null);      // rows in the open merge confirm
@@ -8277,6 +8293,7 @@
 
             const fetchVerdicts = useCallback(async () => {
                 const token = ++fetchTokenRef.current;
+                const startedAt = Date.now(); // ADO-656: no-reply marks older than this load are cleared by it
                 setLoading(true);
                 setError(null);
                 try {
@@ -8301,6 +8318,7 @@
                         setData(null);
                         throw new Error('The Needs review list needs the latest admin-judge-log edge function. Deploy it, then refresh.');
                     }
+                    mergeWriteQueue.clearUnsureBefore(startedAt);
                     setData(result);
                 } catch (err) {
                     if (token === fetchTokenRef.current) setError(err.message);
@@ -8345,8 +8363,8 @@
                 setManualError(null);
                 try {
                     const call = () => invokeAdminJudgeMerge(supabase, password, { action, survivor_id: survivorId, loser_id: loserId });
-                    // Writes wait for any background row work on the same stories (ADO-656); a preview does not.
-                    return await (action === 'preview' ? call() : judgeStoryLock([survivorId, loserId], call));
+                    // Writes wait their turn in the page's write queue (ADO-656); a preview does not.
+                    return await (action === 'preview' ? call() : mergeWriteQueue.push([survivorId, loserId], call, refusedReply));
                 } catch (err) {
                     setManualError(err.message);
                     return null;
@@ -8436,16 +8454,22 @@
             // Runs in the background like a merge: only this row is locked, and it reports inline.
             const handleDismiss = async (row) => {
                 if (judgeRowWork.inFlight.has(row.id)) return;
-                startRows([row.id], 'running', 'Dismissing…');
+                startRows([row.id], 'queued', 'Queued…');
                 let status;
                 try {
-                    const result = await judgeStoryLock([row.story_id_a, row.story_id_b], () =>
-                        invokeAdminJudgeMerge(supabase, password, { action: 'dismiss', survivor_id: row.story_id_a, loser_id: row.story_id_b }));
+                    const result = await mergeWriteQueue.push([row.story_id_a, row.story_id_b], () => {
+                        setStatus(row.id, { kind: 'running', text: 'Dismissing…' });
+                        return invokeAdminJudgeMerge(supabase, password, { action: 'dismiss', survivor_id: row.story_id_a, loser_id: row.story_id_b });
+                    }, refusedReply);
                     status = result?.ok
                         ? { kind: 'dismissed', text: 'Dismissed: they stay separate. The Judge won\'t raise this pair again unless a new article joins either story.' }
-                        : { kind: 'failed', text: `Dismiss failed: ${mergeReasonText(result?.reason)}` };
+                        : result?.reason === 'earlier_no_reply'
+                            ? { kind: 'not_run', text: `Dismiss not sent: ${mergeReasonText(result.reason)}` }
+                            : { kind: 'failed', text: `Dismiss failed: ${mergeReasonText(result?.reason)}` };
                 } catch (err) {
-                    status = { kind: 'failed', text: `Dismiss failed: ${err.message}` };
+                    status = err?.noReply
+                        ? { kind: 'unknown', text: `${err.message}, so the result is unknown. Reload to check.` }
+                        : { kind: 'failed', text: `Dismiss failed: ${err.message}` };
                 }
                 finishRow(row.id, status);
                 if (status.kind === 'dismissed') onReviewChanged?.();
@@ -8493,13 +8517,17 @@
 
             // A reload (↻, a filter, an unmerge) brings fresh rows: drop ticks on rows that are gone, so "Merge
             // selected" never includes a row you can't see, and drop finished results (the server's data is newer).
-            // Rows still queued or merging keep their status, and so do failed / not-run ones, until read and retried
-            // (a no-reply "unknown" is dropped: the reload is the check it asks for).
+            // Rows still queued or merging keep their status, and so do failed / not-run ones, until read and retried.
+            // A no-reply "unknown" is dropped once its stories are no longer unsure (fetchVerdicts clears the marks
+            // older than the load: that load is the check the row asks for).
             useEffect(() => {
                 if (!data) return;
-                const ids = new Set((data.rows || []).map(r => r.id));
-                setSelected(prev => ([...prev].every(id => ids.has(id)) ? prev : new Set([...prev].filter(id => ids.has(id)))));
-                judgeRowWork.update(prev => Object.fromEntries(Object.entries(prev).filter(([, st]) => isLockedStatus(st) || st.kind === 'failed' || st.kind === 'not_run')));
+                const rowById = new Map((data.rows || []).map(r => [String(r.id), r]));
+                setSelected(prev => ([...prev].every(id => rowById.has(String(id))) ? prev : new Set([...prev].filter(id => rowById.has(String(id))))));
+                const stillUnsure = (row) => !!row && [row.story_id_a, row.story_id_b].some(id => id != null && mergeWriteQueue.isUnsure(id));
+                const keep = (id, st) => isLockedStatus(st) || st.kind === 'failed' || st.kind === 'not_run'
+                    || (st.kind === 'unknown' && stillUnsure(rowById.get(id)));
+                judgeRowWork.update(prev => Object.fromEntries(Object.entries(prev).filter(([id, st]) => keep(id, st))));
             }, [data]);
 
             const runPairs = async (pairs) => {
@@ -8507,19 +8535,13 @@
                 const todo = pairs.filter(p => !judgeRowWork.inFlight.has(p.key)); // a double-clicked confirm runs once
                 if (todo.length === 0) return;
                 startRows(todo.map(p => p.key), 'queued', 'Queued…');
-                try {
-                    await runMergeJobs(todo, {
-                        invokeMerge: (body) => invokeAdminJudgeMerge(supabase, password, body),
-                        via: 'judge_bulk',
-                        runExclusive: judgeStoryLock,
-                        onStart: (job) => setStatus(job.key, { kind: 'running', text: 'Merging…' }),
-                        onResult: (r) => finishRow(r.key, { kind: r.kind, text: `#${r.loserId} into #${r.survivorId}: ${r.text}` })
-                    });
-                } catch (err) {
-                    // The runner turns request errors into failed rows, so only a bug in onStart/onResult lands
-                    // here. Even then, never leave a row stuck on "Merging…".
-                    todo.filter(p => judgeRowWork.inFlight.has(p.key)).forEach(p => finishRow(p.key, { kind: 'failed', text: `Failed: ${err.message}` }));
-                }
+                await runMergeJobs(todo, {
+                    invokeMerge: (body) => invokeAdminJudgeMerge(supabase, password, body),
+                    via: 'judge_bulk',
+                    queue: mergeWriteQueue,
+                    onStart: (job) => setStatus(job.key, { kind: 'running', text: 'Merging…' }),
+                    onResult: (r) => finishRow(r.key, { kind: r.kind, text: `#${r.loserId} into #${r.survivorId}: ${r.text}` })
+                });
                 onReviewChanged?.(); // Home's count only; this list stays as it is
             };
 

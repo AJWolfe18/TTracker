@@ -39,7 +39,7 @@ Files changed:
 ## Design decisions and why
 
 1. **Shared runner, sequential.** `runMergeJobs` is the Combine loop lifted out: one merge per job, in order, a failure never stops the rest, and (when `via` is set) one Tracker refresh after the batch if anything merged. The Judge tab and Combine both call it.
-2. **Per-story lock (`createStoryLock`, one page-wide instance `judgeStoryLock`).** A batch runs sequentially, but Josh can also click a single row's merge… or dismiss while a batch runs. The lock makes any two tasks that touch the same story wait for each other; unrelated pairs run side by side. Every `admin-judge-merge` write takes it: Judge row merges and dismisses, the Manual Merge card, unmerge (`callJudgeMerge`, previews excluded) and the Stories tab Combine. Each merge attempt locks the two stories it actually touches, so a redirected attempt (3) re-takes the lock on its new target (released and re-acquired, never nested, so no deadlock). The lock and the rows' in-flight/status store (`judgeRowWork`) live at page level, so leaving and reopening the Judge tab mid-batch still shows queued rows and keeps the ordering. `invokeAdminJudgeMerge` gives up after 90 seconds so a stuck call cannot hold the lock forever (the lost-reply re-check then runs).
+2. **(Replaced in Round 3 by one serial write queue, see below.) Per-story lock (`createStoryLock`, one page-wide instance `judgeStoryLock`).** A batch runs sequentially, but Josh can also click a single row's merge… or dismiss while a batch runs. The lock makes any two tasks that touch the same story wait for each other; unrelated pairs run side by side. Every `admin-judge-merge` write takes it: Judge row merges and dismisses, the Manual Merge card, unmerge (`callJudgeMerge`, previews excluded) and the Stories tab Combine. Each merge attempt locks the two stories it actually touches, so a redirected attempt (3) re-takes the lock on its new target (released and re-acquired, never nested, so no deadlock). The lock and the rows' in-flight/status store (`judgeRowWork`) live at page level, so leaving and reopening the Judge tab mid-batch still shows queued rows and keeps the ordering. `invokeAdminJudgeMerge` gives up after 90 seconds so a stuck call cannot hold the lock forever (the lost-reply re-check then runs).
 3. **(Removed in Round 2, see below.) Redirect when the kept story was already merged.** For A+B then B+C, B is gone by the time B+C runs. The server answers `survivor_is_merged` with `survivor_points_to = A`; `mergeOneJob` retries with A as the kept story (a visited set stops a corrupt loop), so the chain ends as one story. Combine leaves it off: a keeper merged away mid-batch is reported as failed, as before, because Josh picked that keeper. The row says "#B was already merged into #A, so this went there: Merged — n articles moved". If the absorbed story was already merged, the server's own `loser_already_merged` skip is shown as "Already merged into #X — nothing to do" (not an error). If the kept story already sits inside the absorbed one, it is reported as already merged without a second call. The confirm list (`buildPairPlan`) shows the same outcome in advance from fresh previews.
    - This is a judgment call: the card text could also be read as "report B+C as already merged and leave C alone". We chose to follow the chain because the Judge flagged both pairs as the same event, and the confirm shows it before anything runs.
 4. **No list reload after a merge or dismiss.** Rows report inline; Home's Judge count is refreshed once per batch (`onReviewChanged`). A later reload (↻, a filter, an unmerge) drops finished row statuses (fresh server data wins) but keeps queued/running ones and failures, and drops ticks on rows that are gone. `judge_bulk` merges are logged with the rationale "Manual merge via admin Judge tab (Merge selected): …".
@@ -100,3 +100,56 @@ Codex round 1 found one P1 and one P2. Both were reproduced and fixed. Review ra
 - Any remaining path that writes to a story other than the pair's two ids.
 - The `batchDone` hold. Can it deadlock a batch against itself? Pairs that touch an unsure story are skipped before they take the lock. Can it leave a lock held after the batch? It is released in `finally`.
 - A merge that lands after the end-of-batch refresh still leaves the Tracker stale until the next pipeline run. This is accepted: it can't be known without polling.
+
+## Round 3 (November 29, 2026)
+
+Codex round 2 found one P1 (reproduced): the no-reply hold could deadlock through a queued row action. Example: batch A+B, then C+D; a row action on B+C queues while A+B runs; A+B times out. A+B held its lock until the batch ended, B+C reserved C while waiting for B, and the batch waited on C+D. This was the second round in the same lock/hold area, so the scheduling was **redesigned, not patched**, to the coordinator's design.
+
+**Please review the whole card: `b3230a6..HEAD`.** The scheduling now lives in these functions in `public/admin.html`:
+- `createWriteQueue` (new, inside the `bulkCombine` markers).
+- `runMergeJobs` (rewritten on top of the queue) and `mergeOnce` (unchanged since round 2).
+- `mergeWriteQueue` and `refusedReply` (module level, after `loadMergePreviews`).
+- In `JudgeTab`: `callJudgeMerge`, `handleDismiss`, `runPairs`, and the `[data]` effect.
+- In `CombineStoriesModal`: the `runMergeJobs` call.
+
+**The design**
+1. **One page-wide serial FIFO queue** (`mergeWriteQueue = createWriteQueue()`) for every `admin-judge-merge` write: Judge "Merge selected", a row's merge… and dismiss, the Manual Merge card, unmerge (`callJudgeMerge`; previews are not queued), and the Stories tab Combine.
+   - Writes run one at a time, in click order. A batch queues all its pairs at once, so it stays together.
+   - Each write waits only for the write in front of it. There are no per-story locks, no lock ordering and no holds, so no wait cycle is possible.
+   - Rows stay clickable. A click queues its write, and the row shows "Queued…" until it reaches the front, then "Merging…" / "Dismissing…".
+2. **No reply (90 s timeout for a write, 15 s for a read-only preview such as the lost-reply re-check, so the re-check can't hold the queue slot long).** The merge row is `unknown`, and its two stories go into the queue's `unsure` map, stamped with the time; the queue moves straight on.
+   - A queued or later write that touches an unsure story is **refused when it reaches the front** and never waits. In the runner it becomes `not_run` ("Not run: an earlier merge on #B got no reply. Reload to check, then try again."). For the popups and dismiss it is reason `earlier_no_reply`, which has plain text in `MERGE_REASON_TEXT`.
+   - A raw no-reply thrown by a popup write or a dismiss also marks its stories.
+   - A mark clears when a Judge list load that **started after it** succeeds (`fetchVerdicts` passes its start time to `clearUnsureBefore`). A load that was already in flight when the timeout hit does not clear it. The Combine "not run" text now says to reload the Judge list.
+   - A row's `unknown` status is dropped once its stories are no longer unsure.
+3. **Tracker refresh.** One refresh is sent when the queue empties, if any batch merge (`via` set, which skips the server's own refresh) went out since the last one. This covers batches where the only result is `unknown`, back-to-back batches (one refresh after both), and row actions queued behind a batch. The refresh is fired and not waited for, so it never holds the queue.
+4. **Kept from round 1:** no redirects, already-merged reporting, the `not_run` kind, and Combine sharing the runner.
+5. **Deleted:** `createStoryLock`, `judgeStoryLock`, `runExclusive`, `batchDone` and the hold code.
+
+**Verified**
+- admin-judge-bulk-merge 18/18, run 3 times.
+- Codex's interleaving, reproduced: batch A+B, C+D; a row merge on B+C and a dismiss on B+C queued while A+B runs; A+B times out. It finishes (guarded by a 2-second "deadlock?" timeout in the test): B+C is `not_run`, the dismiss gets `earlier_no_reply`, C+D is merged, one refresh is sent, and writes never overlap.
+- New tests:
+  - Serial click order: a row click during a batch waits its turn, even on unrelated stories.
+  - The queue: a throw does not stop the next write; a no-reply throw marks its stories unsure until cleared.
+  - One refresh after two back-to-back batches.
+  - The refresh is sent when the only result is `unknown`.
+- Existing cases kept: A+B then B+C, already-merged, failures, lost reply, Combine keeper merged, and the plan.
+- admin-bulk-combine 17/17 (two contract assertions now point at the queue). `npm run qa:smoke` passes. The JSX parses.
+- 360px browser run, mocked: call order merge 1<-2, merge 2<-3, merge 4<-5, dismiss 6<-7, refresh. The dismiss now waits its turn behind the batch.
+
+**`/code-review medium` on the round 3 change** found 8; 7 fixed, 1 kept on purpose:
+- Fixed by one pattern change (nothing but the write itself holds the queue slot): the closing refresh is no longer awaited inside the queue, and the re-check preview times out after 15 s instead of 90 s.
+- Fixed by one change (when an unsure mark clears): the start-time rule above, plus the Combine text pointing at the Judge list.
+- One-offs:
+  - A thrown `onResult` can't stop the rest of the rows being reported (the runner catches and logs it).
+  - Dismiss wording: "Dismiss failed" for a real failure, "Dismiss not sent" for a refusal.
+  - The unused `whenIdle` was removed.
+  - Combine now says "Waiting for other merges on this page… to finish first" while its first write is queued.
+- Kept on purpose: unrelated writes wait behind each other (for example, a Combine behind a long Judge batch, or the Manual Merge popup showing "Merging…" while queued). That is the serial-queue trade you chose; the waiting hint softens it.
+
+**Round 3 risks to probe**
+- Can anything still wait on anything other than the write in front of it?
+- `pending` / `finish` bookkeeping: a write queued right as the queue empties, a task that throws, and two batches back to back.
+- After a Judge list load clears a mark, a timed-out request may still be running on the server, and the next write on those stories then runs. This is accepted; the load is the check the row asks for.
+- Serial order makes a long batch delay an unrelated action (including Combine and the Manual Merge popup). That is the intended trade for no deadlocks.
