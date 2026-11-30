@@ -153,3 +153,34 @@ Codex round 2 found one P1 (reproduced): the no-reply hold could deadlock throug
 - `pending` / `finish` bookkeeping: a write queued right as the queue empties, a task that throws, and two batches back to back.
 - After a Judge list load clears a mark, a timed-out request may still be running on the server, and the next write on those stories then runs. This is accepted; the load is the check the row asks for.
 - Serial order makes a long batch delay an unrelated action (including Combine and the Manual Merge popup). That is the intended trade for no deadlocks.
+
+## Round 4 (November 29, 2026)
+
+Codex round 3 found one P1 and one P2 on the full card. Both shared one root cause: whether the server gave a definitive answer was decided in more than one place. That cause is now fixed in one place. **Please review the whole card: `b3230a6..HEAD`.**
+
+- **P1: transport errors bypassed the unsure-story protection.** Fetch, network and relay errors became ordinary errors, so the re-check could call them failed and let B+C run.
+- **P2: a stalled HTTP error body could hold the queue forever.** The timeout was cleared before `fnError.context.json()` was awaited.
+
+**The fix (one function decides):** `exchangeAdminJudgeMerge`, inside the `bulkCombine` markers, is now the only `supabase.functions.invoke('admin-judge-merge')` call site on the page.
+- It runs the **whole exchange (request + any error-body decoding) inside one deadline**: 90 s for a write, 15 s for a read-only preview.
+- It returns exactly one of:
+  - `{ definitive: true, data }`: a decoded 2xx object.
+  - `{ definitive: true, error }`: a decoded 4xx the server sent on purpose, from a `FunctionsHttpError`.
+  - `{ definitive: false, reason }`: timeout, a thrown invoke, a `FunctionsFetchError` or `FunctionsRelayError` (anything that is not a `FunctionsHttpError`), any 5xx (the body is not read), an unreadable error body, or an empty or non-object 2xx.
+- `invokeAdminJudgeMerge` wraps it for the existing callers. A non-definitive result throws an error marked `indeterminate: true`; a definitive 4xx throws a plain error.
+- The write queue marks a task's stories unsure on an `indeterminate` throw. `mergeOnce` maps `indeterminate` to `unknown` (stories marked unsure, so later writes on them are refused) and anything else to `failed`.
+- The **lost-reply re-check is removed.** Nothing re-classifies a non-definitive outcome; the old `noReply` flag is gone. A dismiss with no definitive answer shows `unknown` too.
+
+**Verified**
+- admin-judge-bulk-merge 22/22, run 3 times. New tests run the real `invokeAdminJudgeMerge` / `exchangeAdminJudgeMerge` against a fake Supabase client shaped like functions-js errors:
+  - Transport error before the commit (the server commits later): `unknown`, B+C refused and never sent, and C stays untouched after the late commit.
+  - A 400 whose body never completes: `unknown` at the deadline. A stalled 504: `unknown` at once ("Server error 504"), body not read. A call that never answers: `unknown` at the deadline. In every case the queue moves on, and a later pair on those stories is refused.
+  - A decoded 400: `failed` with the server's message, nothing unsure. Also covered: relay error, thrown invoke, unreadable 409 body and empty 2xx are all indeterminate; a 2xx object is returned as data.
+  - A lost reply is now `unknown`, with no re-check call.
+  - Contracts: one call site, the deadline wraps the whole exchange, no `noReply` or re-check left.
+- admin-bulk-combine 17/17 (one contract assertion now points at `exchangeAdminJudgeMerge`). `npm run qa:smoke` passes. The JSX parses. The 360px mocked browser run is unchanged.
+
+**Round 4 risks to probe**
+- Is there any status or error shape that is classified definitive but could hide a committed write? For example, a 4xx from a gateway in front of the function.
+- A 500 from the function's own `rpcError` path ("Merge failed") is now `unknown`, not `failed`, even though the RPC rolled back. This is the safe side: the user reloads to check.
+- The `seconds` override parameter exists for the tests; app callers use the default.
