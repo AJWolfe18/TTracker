@@ -186,7 +186,7 @@ test('the Combine dialog goes through admin-judge-merge, one merge per story (no
   assert.match(modal[0], /invokeAdminJudgeMerge\(supabase, password, body\)/);
   assert.match(modal[0], /runMergeJobs\(\s*plan\.toMerge\.map/);
   assert.match(modal[0], /busyRef\.current/);
-  assert.match(adminHtml, /async function invokeAdminJudgeMerge[\s\S]*?functions\.invoke\('admin-judge-merge'/);
+  assert.match(adminHtml, /async function exchangeAdminJudgeMerge[\s\S]*?functions\.invoke\('admin-judge-merge'/);
   assert.match(helperSrc[1], /jobs\.map\(job => queue\.push\(/);
 });
 

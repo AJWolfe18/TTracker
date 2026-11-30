@@ -1860,8 +1860,9 @@
         // ADO-656: every admin-judge-merge write on the page (Judge "Merge selected" and row merge/dismiss, the
         // Manual Merge card, unmerge, the Stories tab Combine) goes through one queue: one write at a time, in click
         // order. A write waits only for the write in front of it, so nothing can deadlock.
-        // A write that got no reply leaves its two stories "unsure": a later write touching one of them is refused
-        // when it reaches the front (never waits) until a Judge list load that started after the mark.
+        // A write with no definitive answer (see exchangeAdminJudgeMerge) leaves its two stories "unsure": a later
+        // write touching one of them is refused when it reaches the front (never waits) until a Judge list load
+        // that started after the mark.
         // When the queue empties, one Tracker refresh is sent (not waited for) if a batch merge went out since the
         // last one (via set: it skips its own).
         function createWriteQueue() {
@@ -1884,7 +1885,8 @@
                 clearUnsureBefore(startedAt) { for (const [id, at] of unsure) if (at < startedAt) unsure.delete(id); },
                 needsRefresh(invokeMerge) { refreshWith = invokeMerge; },
                 // task() runs after every write queued before it. If one of storyIds is unsure by then, it is not run
-                // and refused(storyId) is the result instead. A task that throws a no-reply error marks its stories.
+                // and refused(storyId) is the result instead. A task that throws an indeterminate error (no definitive
+                // answer) marks its stories.
                 push(storyIds, task, refused) {
                     pending++;
                     const run = tail.then(async () => {
@@ -1893,7 +1895,7 @@
                         try {
                             return await task();
                         } catch (err) {
-                            if (err?.noReply) queue.markUnsure(storyIds);
+                            if (err?.indeterminate) queue.markUnsure(storyIds);
                             throw err;
                         }
                     });
@@ -1935,22 +1937,16 @@
         // One merge call -> a result row. Never writes to any story but the two in the pair: if the story to keep
         // was already merged away (A+B, then B+C), the pair reports "already merged into #X", nothing is written,
         // and the row stays retryable (not_run), since its absorbed story is still separate.
-        // A request error is re-checked before it is called a failure; a call with no reply at all is "unknown".
+        // Whether the server answered is decided only by exchangeAdminJudgeMerge: an error marked indeterminate
+        // (no definitive answer) is "unknown"; any other error is the server's own refusal, so "failed".
         async function mergeOnce({ survivorId, loserId }, invokeMerge, via) {
             let reply;
             try {
                 reply = await invokeMerge({ action: 'merge', survivor_id: survivorId, loser_id: loserId, ...(via ? { via } : {}) });
             } catch (err) {
-                try {
-                    const check = await invokeMerge({ action: 'preview', survivor_id: survivorId, loser_id: loserId });
-                    if (check?.loser?.merged_into_story_id === survivorId) {
-                        return { id: loserId, kind: 'merged', text: 'Merged (the reply was lost, but the story is now part of the keeper)' };
-                    }
-                } catch (_) { /* keep the original error */ }
-                if (err?.noReply) {
-                    return { id: loserId, kind: 'unknown', text: `${err.message}, so the result is unknown (the merge may still finish). Reload to check.` };
-                }
-                return classifyMergeResult(loserId, null, err.message);
+                return err?.indeterminate
+                    ? { id: loserId, kind: 'unknown', text: `${err.message}, so the result is unknown (the merge may still finish). Reload the Judge list to check.` }
+                    : classifyMergeResult(loserId, null, err.message);
             }
             if (reply?.ok === false && reply.reason === 'survivor_is_merged' && reply.survivor_points_to) {
                 const into = reply.survivor_points_to;
@@ -2007,33 +2003,57 @@
                 return { ...pair, articles, kind: 'merge', notes };
             });
         }
-        // bulkCombine:end
 
-        // One admin-judge-merge call, with the server's error detail when it sends one. Shared by the
-        // Stories tab Combine and the Judge tab.
-        // A call that never answers becomes an error (marked noReply: the server may still finish it), so a stuck
-        // request can't hold the page's write queue forever: 90 seconds for a write, 15 for a read-only preview
-        // (the lost-reply re-check runs inside the queue slot, so it must not hold it for long too).
-        async function invokeAdminJudgeMerge(supabase, password, body) {
-            const seconds = body.action === 'preview' ? 15 : 90;
-            let timer;
-            const noReply = new Promise((_, reject) => {
-                timer = setTimeout(() => reject(Object.assign(new Error(`No reply after ${seconds} seconds`), { noReply: true })), seconds * 1000);
-            });
-            const { data, error: fnError } = await Promise.race([
-                supabase.functions.invoke('admin-judge-merge', { headers: { 'x-admin-password': password }, body }),
-                noReply
-            ]).finally(() => clearTimeout(timer));
-            if (fnError) {
-                let detail = fnError.message;
+        // ADO-656: the ONE place that decides whether admin-judge-merge gave a definitive answer. The whole
+        // exchange (request + reading any error body) runs inside one deadline: 90 seconds for a write, 15 for a
+        // read-only preview. Returns exactly one of:
+        //   { definitive: true, data }   a decoded 2xx reply: the server says what happened
+        //   { definitive: true, error }  a decoded 4xx the server sent on purpose (bad input, wrong password)
+        //   { definitive: false, reason } timeout, network/fetch/relay error, 5xx, or a reply that can't be read:
+        //                                 the write may or may not have happened
+        async function exchangeAdminJudgeMerge(supabase, password, body, seconds = body.action === 'preview' ? 15 : 90) {
+            const exchange = async () => {
+                let res;
                 try {
-                    const errBody = fnError.context ? await fnError.context.json() : data;
-                    if (errBody?.detail || errBody?.error) detail = errBody.detail || errBody.error;
-                } catch (_) {}
-                throw new Error(detail || 'Request failed');
+                    res = await supabase.functions.invoke('admin-judge-merge', { headers: { 'x-admin-password': password }, body });
+                } catch (err) {
+                    return { definitive: false, reason: `Connection problem (${err?.message || 'request failed'})` };
+                }
+                const { data, error: fnError } = res || {};
+                if (!fnError) {
+                    return data && typeof data === 'object' ? { definitive: true, data } : { definitive: false, reason: 'The reply could not be read' };
+                }
+                // Only an HTTP error from the function itself carries a server decision; fetch and relay errors don't.
+                const status = fnError.name === 'FunctionsHttpError' ? fnError.context?.status : undefined;
+                if (!status) return { definitive: false, reason: `Connection problem (${fnError.message || 'no reply'})` };
+                if (status >= 500) return { definitive: false, reason: `Server error ${status}` };
+                try {
+                    const errBody = await fnError.context.json();
+                    return { definitive: true, error: errBody?.detail || errBody?.error || `HTTP ${status}` };
+                } catch (_) {
+                    return { definitive: false, reason: `The reply could not be read (HTTP ${status})` };
+                }
+            };
+            let timer;
+            const deadline = new Promise(resolve => {
+                timer = setTimeout(() => resolve({ definitive: false, reason: `No reply after ${seconds} seconds` }), seconds * 1000);
+            });
+            try {
+                return await Promise.race([exchange(), deadline]);
+            } finally {
+                clearTimeout(timer);
             }
-            return data;
         }
+
+        // The same call for code that wants the reply or an error. An error marked indeterminate means "no
+        // definitive answer": the page's write queue marks the stories unsure, and a merge row shows "unknown".
+        async function invokeAdminJudgeMerge(supabase, password, body, seconds) {
+            const out = await exchangeAdminJudgeMerge(supabase, password, body, seconds);
+            if (!out.definitive) throw Object.assign(new Error(out.reason), { indeterminate: true });
+            if (out.error) throw new Error(out.error);
+            return out.data;
+        }
+        // bulkCombine:end
 
         // Fresh status, article count and front for every story in pairs ([[keepId, absorbId], ...]): one
         // admin-judge-merge 'preview' per pair, 5 at a time. Shared by the Combine dialog and the Judge confirm.
@@ -8467,7 +8487,7 @@
                             ? { kind: 'not_run', text: `Dismiss not sent: ${mergeReasonText(result.reason)}` }
                             : { kind: 'failed', text: `Dismiss failed: ${mergeReasonText(result?.reason)}` };
                 } catch (err) {
-                    status = err?.noReply
+                    status = err?.indeterminate
                         ? { kind: 'unknown', text: `${err.message}, so the result is unknown. Reload to check.` }
                         : { kind: 'failed', text: `Dismiss failed: ${err.message}` };
                 }

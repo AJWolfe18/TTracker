@@ -18,8 +18,8 @@ const adminHtml = readFileSync(`${repoRoot}public/admin.html`, 'utf8').replace(/
 const helperSrc = adminHtml.match(/\/\/ bulkCombine:start([\s\S]*?)\/\/ bulkCombine:end/);
 assert.ok(helperSrc, 'bulkCombine:start/end markers not found in admin.html');
 
-const { runMergeJobs, createWriteQueue, buildPairPlan } = new Function(
-  `${helperSrc[1]}\nreturn { runMergeJobs, createWriteQueue, buildPairPlan };`,
+const { runMergeJobs, createWriteQueue, buildPairPlan, invokeAdminJudgeMerge } = new Function(
+  `${helperSrc[1]}\nreturn { runMergeJobs, createWriteQueue, buildPairPlan, invokeAdminJudgeMerge };`,
 )();
 
 const tests = [];
@@ -56,14 +56,14 @@ function fakeServer(stories, { delayMs = 5, failLoser = null, throwOnceForLoser 
         l.mergedInto = body.survivor_id; // the merge commits, but the reply is lost
         s.articles += l.articles;
         l.articles = 0;
-        throw new Error('Request timed out');
+        throw Object.assign(new Error('Connection problem (Failed to send a request)'), { indeterminate: true });
       }
       if (!s || !l) return { ok: false, reason: !s ? 'survivor_not_found' : 'loser_not_found' };
       if (noReplyForLoser === body.loser_id) {
         noReplyForLoser = null;
         // The client gives up, but the server finishes the merge later (after the re-check).
         setTimeout(() => { l.mergedInto = body.survivor_id; s.articles += l.articles; l.articles = 0; }, delayMs * 3);
-        throw Object.assign(new Error('No reply after 90 seconds'), { noReply: true });
+        throw Object.assign(new Error('No reply after 90 seconds'), { indeterminate: true });
       }
       if (failLoser === body.loser_id) return { ok: false, reason: 'run_merge_cap_reached' };
       if (l.mergedInto != null) return { ok: true, skipped: true, reason: 'loser_already_merged', survivor_id: l.mergedInto };
@@ -125,13 +125,24 @@ test('one failure does not stop the rest, and each result says why', async () =>
   assert.match(results[1].text, /no longer exists/);
 });
 
-test('a lost reply is re-checked: a merge that committed is reported as merged', async () => {
+test('a lost reply is "unknown", never re-checked into merged or failed', async () => {
   const db = stories({ 1: 1, 2: 1 });
   const server = fakeServer(db, { throwOnceForLoser: 2 });
   const [row] = await runMergeJobs([{ key: 'a', survivorId: 1, loserId: 2 }], { invokeMerge: server.invokeMerge });
-  assert.equal(row.kind, 'merged');
-  assert.match(row.text, /reply was lost/);
-  assert.equal(server.calls.at(-1).action, 'preview');
+  assert.equal(row.kind, 'unknown');
+  assert.match(row.text, /Connection problem.*the result is unknown/);
+  assert.deepEqual(server.calls.map((c) => c.action), ['merge'], 'no re-check call');
+});
+
+test('a definitive server refusal (an error without indeterminate) is "failed" and marks nothing unsure', async () => {
+  const queue = createWriteQueue();
+  const invokeMerge = async (body) => {
+    if (body.loser_id === 2) throw new Error('survivor_id and loser_id must be positive integers');
+    return { ok: true, articles_moved: 1 };
+  };
+  const results = await runMergeJobs([{ key: 'a', survivorId: 1, loserId: 2 }, { key: 'b', survivorId: 2, loserId: 3 }], { invokeMerge, queue });
+  assert.deepEqual(results.map((r) => r.kind), ['failed', 'merged']);
+  assert.equal(queue.isUnsure(2), false);
 });
 
 test('no reply (timeout): result unknown, later writes on its stories are refused at once, the refresh is still sent', async () => {
@@ -145,7 +156,7 @@ test('no reply (timeout): result unknown, later writes on its stories are refuse
   );
   await tick(5); // the closing refresh is sent, not waited for
   assert.deepEqual(results.map((r) => r.kind), ['unknown', 'not_run', 'merged']);
-  assert.match(results[0].text, /No reply after 90 seconds, so the result is unknown.*Reload to check/);
+  assert.match(results[0].text, /No reply after 90 seconds, so the result is unknown.*Reload the Judge list to check/);
   assert.match(results[1].text, /Not run: an earlier merge on #2 got no reply/);
   assert.deepEqual(server.writes(), ['merge 1<-2', 'merge 4<-5', 'refresh'], 'nothing sent for the refused pair');
 
@@ -155,7 +166,7 @@ test('no reply (timeout): result unknown, later writes on its stories are refuse
   const [row] = await runMergeJobs([{ key: 'a', survivorId: 1, loserId: 2 }], { invokeMerge: lonely.invokeMerge, via: 'judge_bulk', queue: q2 });
   await tick(5);
   assert.equal(row.kind, 'unknown');
-  assert.deepEqual(lonely.calls.map((c) => c.action), ['merge', 'preview', 'refresh']);
+  assert.deepEqual(lonely.calls.map((c) => c.action), ['merge', 'refresh']);
 });
 
 test("Codex round 2 interleaving: batch A+B, C+D plus a queued row action on B+C; A+B times out -> no hang", async () => {
@@ -196,7 +207,7 @@ test('queue: a write that throws does not stop the next; a no-reply throw marks 
   const refused = (id) => `refused #${id}`;
   await assert.rejects(queue.push([1, 2], async () => { throw new Error('boom'); }, refused));
   assert.equal(await queue.push([2, 3], async () => 'ran', refused), 'ran');
-  await assert.rejects(queue.push([4, 5], async () => { throw Object.assign(new Error('No reply after 90 seconds'), { noReply: true }); }, refused));
+  await assert.rejects(queue.push([4, 5], async () => { throw Object.assign(new Error('No reply after 90 seconds'), { indeterminate: true }); }, refused));
   assert.equal(await queue.push([5, 6], async () => 'ran', refused), 'refused #5');
   // A Judge list load that started before the no-reply does not clear it; one that started after does.
   queue.clearUnsureBefore(Date.now() - 60000);
@@ -235,6 +246,98 @@ test('one Tracker refresh when the queue empties after batch merges; none for a 
   await runMergeJobs([{ key: 2, survivorId: 1, loserId: 2 }], { invokeMerge: single.invokeMerge, queue: q2 });
   await tick(5);
   assert.deepEqual(single.calls.map((c) => c.action), ['merge'], 'no via: the server refreshed after the merge itself');
+});
+
+// ---- the real exchange (exchangeAdminJudgeMerge via invokeAdminJudgeMerge) against a fake Supabase client ----
+// Error shapes follow @supabase/functions-js: FunctionsHttpError has the Response as context; fetch and relay
+// errors do not carry a server decision.
+const httpError = (status, json) => ({ name: 'FunctionsHttpError', message: 'Edge Function returned a non-2xx status code', context: { status, json } });
+const fetchError = () => ({ name: 'FunctionsFetchError', message: 'Failed to send a request to the Edge Function', context: new TypeError('fetch failed') });
+const relayError = () => ({ name: 'FunctionsRelayError', message: 'Relay Error invoking the Edge Function', context: { status: 502, json: async () => ({}) } });
+
+// A fake supabase client over the fakeServer stories. reply(body) can override the reply for one call.
+function fakeSupabase(server, reply = () => null) {
+  return {
+    functions: {
+      invoke: async (name, { body }) => {
+        assert.equal(name, 'admin-judge-merge');
+        const special = await reply(body);
+        if (special) return special;
+        try { return { data: await server.invokeMerge(body), error: null }; } catch (err) { return { data: null, error: fetchError() }; }
+      },
+    },
+  };
+}
+
+test('exchange: transport error before the commit -> unknown, and B+C is refused (the late A+B commit carries nothing)', async () => {
+  const db = stories({ 1: 1, 2: 1, 3: 1 });
+  const server = fakeServer(db);
+  const supabase = fakeSupabase(server, (body) => {
+    if (body.action === 'merge' && body.loser_id === 2) {
+      setTimeout(() => { db[2].mergedInto = 1; }, 30); // the server commits after the connection dropped
+      return { data: null, error: fetchError() };
+    }
+    return null;
+  });
+  const queue = createWriteQueue();
+  const results = await runMergeJobs(
+    [{ key: 'ab', survivorId: 1, loserId: 2 }, { key: 'bc', survivorId: 2, loserId: 3 }],
+    { invokeMerge: (body) => invokeAdminJudgeMerge(supabase, 'pw', body), via: 'judge_bulk', queue },
+  );
+  assert.deepEqual(results.map((r) => r.kind), ['unknown', 'not_run']);
+  assert.match(results[0].text, /Connection problem.*the result is unknown/);
+  assert.deepEqual(server.writes(), ['refresh'], 'B+C was never sent (only the closing refresh)');
+  await tick(40);
+  assert.equal(db[3].mergedInto, null);
+});
+
+test('exchange: a stalled error body is "unknown" within the deadline and the queue moves on', async () => {
+  const server = fakeServer(stories({ 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1 }));
+  const never = () => new Promise(() => {});
+  const supabase = fakeSupabase(server, (body) => {
+    if (body.loser_id === 2) return { data: null, error: httpError(400, never) };   // body never completes
+    if (body.loser_id === 4) return { data: null, error: httpError(504, never) };   // 5xx: not even read
+    if (body.loser_id === 6) return never();                                         // no reply at all
+    return null;
+  });
+  const queue = createWriteQueue();
+  const started = Date.now();
+  const results = await within(runMergeJobs(
+    [{ key: 'a', survivorId: 1, loserId: 2 }, { key: 'b', survivorId: 3, loserId: 4 }, { key: 'c', survivorId: 5, loserId: 6 }, { key: 'd', survivorId: 1, loserId: 3 }],
+    { invokeMerge: (body) => invokeAdminJudgeMerge(supabase, 'pw', body, 0.05), queue },
+  ), 2000, 'the queue');
+  assert.deepEqual(results.map((r) => r.kind), ['unknown', 'unknown', 'unknown', 'not_run']);
+  assert.match(results[0].text, /No reply after 0\.05 seconds/);
+  assert.match(results[1].text, /Server error 504/);
+  assert.match(results[2].text, /No reply after 0\.05 seconds/);
+  assert.ok(Date.now() - started < 1000);
+});
+
+test('exchange: a decoded 4xx is definitive (failed, nothing unsure); relay, thrown and unreadable replies are not', async () => {
+  const server = fakeServer(stories({ 1: 1, 2: 1, 3: 1 }));
+  const replies = {
+    2: { data: null, error: httpError(400, async () => ({ error: 'survivor_id and loser_id must be different stories' })) },
+    3: { data: null, error: relayError() },
+  };
+  const supabase = fakeSupabase(server, (body) => replies[body.loser_id] || null);
+  const queue = createWriteQueue();
+  const results = await runMergeJobs(
+    [{ key: 'a', survivorId: 1, loserId: 2 }, { key: 'b', survivorId: 1, loserId: 3 }],
+    { invokeMerge: (body) => invokeAdminJudgeMerge(supabase, 'pw', body), queue },
+  );
+  assert.deepEqual(results.map((r) => r.kind), ['failed', 'unknown']);
+  assert.match(results[0].text, /Failed: survivor_id and loser_id must be different stories/);
+  assert.equal(queue.isUnsure(2), false, 'a definitive refusal marks nothing');
+  assert.equal(queue.isUnsure(3), true);
+
+  const thrown = { functions: { invoke: async () => { throw new TypeError('NetworkError'); } } };
+  await assert.rejects(invokeAdminJudgeMerge(thrown, 'pw', { action: 'merge' }), (err) => err.indeterminate === true && /Connection problem/.test(err.message));
+  const unreadable = { functions: { invoke: async () => ({ data: null, error: httpError(409, async () => { throw new SyntaxError('bad json'); }) }) } };
+  await assert.rejects(invokeAdminJudgeMerge(unreadable, 'pw', { action: 'merge' }), (err) => err.indeterminate === true && /could not be read \(HTTP 409\)/.test(err.message));
+  const emptyOk = { functions: { invoke: async () => ({ data: null, error: null }) } };
+  await assert.rejects(invokeAdminJudgeMerge(emptyOk, 'pw', { action: 'merge' }), (err) => err.indeterminate === true);
+  const ok = { functions: { invoke: async () => ({ data: { ok: true }, error: null }) } };
+  assert.deepEqual(await invokeAdminJudgeMerge(ok, 'pw', { action: 'merge' }), { ok: true });
 });
 
 // ---- the confirm list ----
@@ -303,7 +406,7 @@ test('every admin-judge-merge write goes through the one queue: Manual Merge car
   assert.match(fetchVerdicts, /const startedAt = Date\.now\(\)[\s\S]*?mergeWriteQueue\.clearUnsureBefore\(startedAt\);\s*setData\(result\)/,
     'a Judge list load clears only the no-reply marks older than its start');
   assert.match(helperSrc[1], /send\(\{ action: 'refresh' \}\)\.catch/, 'the closing refresh is not waited for, so it never holds the queue');
-  assert.match(adminHtml, /const seconds = body\.action === 'preview' \? 15 : 90;/, 'the re-check preview gives up sooner than a write');
+  assert.match(adminHtml, /seconds = body\.action === 'preview' \? 15 : 90\)/, 'a read-only preview gives up sooner than a write');
 });
 
 test('row work is page-wide (survives leaving and reopening the Judge tab), and a stuck call times out', () => {
@@ -311,7 +414,10 @@ test('row work is page-wide (survives leaving and reopening the Judge tab), and 
   assert.match(judgeTab, /useState\(\(\) => judgeRowWork\.status\)/);
   assert.match(judgeTab, /judgeRowWork\.listeners\.add\(setRowStatus\)/);
   assert.doesNotMatch(judgeTab, /inFlightRef/);
-  assert.match(adminHtml, /async function invokeAdminJudgeMerge[\s\S]*?new Error\(`No reply after \$\{seconds\} seconds`\), \{ noReply: true \}[\s\S]*?Promise\.race\(\[/);
+  // "Did the server answer?" is decided in exchangeAdminJudgeMerge only: no other code classifies errors or re-checks.
+  assert.equal((adminHtml.match(/supabase\.functions\.invoke\('admin-judge-merge'/g) || []).length, 1, 'one call site for admin-judge-merge');
+  assert.match(helperSrc[1], /async function exchangeAdminJudgeMerge[\s\S]*?Promise\.race\(\[exchange\(\), deadline\]\)/);
+  assert.doesNotMatch(adminHtml, /noReply|reply was lost/, 'no second classifier or re-check path left');
   assert.match(judgeTab, /onClick=\{\(\) => setConfirmRows\(\[row\]\)\}/, "a row's merge… uses the same confirm");
 });
 
