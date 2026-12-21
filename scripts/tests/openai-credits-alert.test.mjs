@@ -131,13 +131,14 @@ await test('workflows: the general alert is silenced only by a delivered credits
   for (const name of ['prod', 'test']) {
     const yml = fs.readFileSync(new URL(`../../.github/workflows/rss-tracker-${name}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const condition = /- name: Discord alert \(on failure\)\n\s+if: (.+)/.exec(yml)[1];
-    const posts = (reported, fronts, refresh) => Function('failure', 'steps', `return ${condition}`)(
-      () => true, { rss: { outputs: { out_of_credits_reported: reported } }, fronts: { outcome: fronts }, refresh: { outcome: refresh } });
+    const posts = (reported, fronts, refresh, logs = 'success') => Function('failure', 'steps', `return ${condition}`)(
+      () => true, { rss: { outputs: { out_of_credits_reported: reported } }, fronts: { outcome: fronts }, refresh: { outcome: refresh }, logs: { outcome: logs } });
     assert.equal(posts('true', 'success', 'success'), false);
     assert.equal(posts(undefined, 'success', 'success'), true);
     assert.equal(posts('true', 'failure', 'success'), true);
     assert.equal(posts('true', 'success', 'failure'), true);
-    for (const id of ['rss', 'fronts', 'refresh']) assert.match(yml, new RegExp(`\\n        id: ${id}\\n`));
+    assert.equal(posts('true', 'success', 'success', 'failure'), true);
+    for (const id of ['rss', 'fronts', 'refresh', 'logs']) assert.match(yml, new RegExp(`\\n        id: ${id}\\n`));
     const job = yml.slice(yml.indexOf('id: rss'), yml.indexOf('run: node scripts/rss-tracker-supabase.js'));
     assert.match(job, /DISCORD_WEBHOOK_URL: \$\{\{ secrets\.DISCORD_WEBHOOK_URL \}\}/);
     assert.match(job, new RegExp(`ALERT_ENV: ${name}\\n`));

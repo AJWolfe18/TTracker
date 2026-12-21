@@ -70,6 +70,7 @@ jobs:
         timeout-minutes: 5
 
       - name: Upload run logs (on failure)
+        id: logs
         if: failure()
         uses: actions/upload-artifact@v7
         with:
@@ -80,7 +81,7 @@ jobs:
 
       # Not when the only failure is "OpenAI is out of credits" and that alert already went out today (ADO-663)
       - name: Discord alert (on failure)
-        if: failure() && !(steps.rss.outputs.out_of_credits_reported == 'true' && steps.fronts.outcome == 'success' && steps.refresh.outcome == 'success')
+        if: failure() && !(steps.rss.outputs.out_of_credits_reported == 'true' && steps.fronts.outcome == 'success' && steps.refresh.outcome == 'success' && steps.logs.outcome == 'success')
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
