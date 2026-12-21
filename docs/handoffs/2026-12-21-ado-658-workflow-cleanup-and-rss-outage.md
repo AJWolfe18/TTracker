@@ -32,11 +32,6 @@ Source: Josh's Claude Doc "Claude Code workflow review, December 2026".
 - **Removed:** the standing approval for `mcp__supabase-prod__execute_sql`, and both commit reminder hooks.
 - **Decided against:** asking before every `git push`, locking `/end-work`, retiring the memory server (Josh).
 
-## Next
-1. ADO-660: pardons heading bug (Josh is starting it in its own session).
-2. ADO-659: workflow cleanup part 2, in a fresh session. REVIEW.md only works from `main`.
-3. ADO-656: Josh tries "Merge selected" on the PROD Judge tab at phone width. ADO-633: look at the PROD Feeds tab.
-
 ## PROD deploy, afternoon (PR #215, 62e336f)
 ADO-652, 633, 263 and 656 are live: migrations 146, 147 and 148, and the edge functions admin-feeds,
 admin-update-pardon, pardons-active and admin-judge-merge. PR #214 (ADO-660) merged first and was folded in.
@@ -45,3 +40,20 @@ admin-update-pardon, pardons-active and admin-judge-merge. PR #214 (ADO-660) mer
 - Checked afterwards: anon sees 294 published orders, feed rules are closed to anon, Track Pardons is green on the new
   code (238 parsed, 0 errors), 241 pardons, 10 companies, no duplicate keys.
 - Pardons 240 (Billie Holiday) and 241 (Joe Louis) wait for the pardons agent, then the review queue if flagged.
+
+## Review
+- PROD guard: 5 Codex findings over 4 rounds, 4 fixed, 1 left on purpose (the PROD connector always asks). Clean at the end.
+- Release branch: Codex raised a timing point (no order import on old code before migration 146) and one lint fix. Both done.
+- `/code-review medium` on 1c92315: 1 known limit and 3 notes on the one-time tagging script (already run, 0 missed; left as is).
+  `/simplify` was not run on this work.
+- **Known limit:** the PROD guard protects Josh's PC only. Other machines and cloud sessions still allow every shell command.
+
+## Next
+1. Josh, on PROD: try Merge selected at phone width (ADO-656), look at the Feeds tab (ADO-633), and check that the Supabase
+   dashboard no longer says the org is over its limits (ADO-585). Then close all three.
+2. December 22: stories waiting for a summary should be near 0, and the likely duplicate pairs should be merged.
+3. ADO-660: close it after a scheduled Track Pardons run passes.
+4. From November 29: the ADO-556 re-rate, and `npm run verify:prod`. Run on December 21 it could not judge ADO-642, 644 or 645,
+   because the `since` dates in `scripts/qa/verify-prod.mjs` are three weeks old: move them to December 21 after 2 PM CT and
+   re-run in a few days. What it could read looked good (ADO-644 started on time 3 of 3 days; ADO-642 had 0 lookup timeouts).
+5. Proposed card, waiting on Josh: record OpenAI spend, make a no-credits alert stand out, stop re-tagging empty articles.
