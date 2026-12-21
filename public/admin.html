@@ -1788,6 +1788,14 @@
             )[0].id;
         }
 
+        // What a merge does with the fronts (migration 149): a kept story without one takes over the merged story's,
+        // otherwise it keeps its own. Returns the kept story's front afterwards, and a note when there is something to say.
+        function mergeFronts(loserId, loserFront, keptId, keptFront) {
+            if (!loserFront || keptFront?.event_id === loserFront.event_id) return { front: keptFront, note: null };
+            if (!keptFront) return { front: loserFront, note: `#${keptId} takes over the front "${loserFront.name}" from #${loserId}.` };
+            return { front: keptFront, note: `#${loserId} is on the front "${loserFront.name}"; #${keptId} stays on "${keptFront.name}".` };
+        }
+
         // What Combine will do with the chosen keeper. blocker = why it can't run (null = ok to run).
         function buildCombinePlan(stories, keeperId) {
             const keeper = stories.find(s => s.id === keeperId) || null;
@@ -1816,15 +1824,12 @@
             else if (isMergedAway(keeper)) blocker = `#${keeper.id} is already merged into #${keeper.merged_into_story_id}, so it can't be the one to keep. Pick a live story.`;
             else if (toMerge.length === 0) blocker = 'Need at least 2 live stories to combine.';
             const articles = toMerge.reduce((n, s) => n + (s.article_count ?? 0), 0);
-            // merge_stories does not move front membership (story_event): say so instead of dropping it silently.
             if (keeper && !blocker) {
+                let keptFront = keeper.front;
                 for (const s of toMerge) {
-                    if (!s.front) continue;
-                    if (!keeper.front) {
-                        warnings.push(`#${s.id} is on the front "${s.front.name}" but #${keeper.id} is on no front. Combining does not move front membership; add #${keeper.id} to that front by hand if it belongs there.`);
-                    } else if (s.front.event_id !== keeper.front.event_id) {
-                        warnings.push(`#${s.id} is on the front "${s.front.name}"; #${keeper.id} stays on "${keeper.front.name}".`);
-                    }
+                    const { front, note } = mergeFronts(s.id, s.front, keeper.id, keptFront);
+                    keptFront = front;
+                    if (note) warnings.push(note);
                 }
             }
             return { keeper, toMerge, skipped, articles, warnings, blocker };
@@ -1965,9 +1970,11 @@
         function buildPairPlan(pairs, storiesById) {
             const into = new Map();   // story id -> story it is (or by then will be) merged into
             const counts = new Map(); // story id -> article count once the earlier pairs have run
+            const fronts = new Map(); // story id -> front once the earlier pairs have run
             for (const s of Object.values(storiesById)) {
                 if (s.merged_into_story_id != null) into.set(s.id, s.merged_into_story_id);
                 counts.set(s.id, s.article_count ?? 0);
+                fronts.set(s.id, s.front);
             }
             const followMerges = (id) => { // to the live story at the end of a chain (seen guards a corrupt loop)
                 const seen = new Set();
@@ -1991,11 +1998,9 @@
                     return { ...pair, articles: 0, kind: 'nothing', notes: [why + tip] };
                 }
                 const notes = [];
-                const loser = storiesById[loserId];
-                const kept = storiesById[survivorId];
-                if (loser.front && (!kept.front || kept.front.event_id !== loser.front.event_id)) {
-                    notes.push(`#${loserId} is on the front "${loser.front.name}"; merging does not move front membership.`);
-                }
+                const { front, note } = mergeFronts(loserId, fronts.get(loserId), survivorId, fronts.get(survivorId));
+                fronts.set(survivorId, front);
+                if (note) notes.push(note);
                 const articles = counts.get(loserId) ?? 0;
                 counts.set(survivorId, (counts.get(survivorId) ?? 0) + articles);
                 counts.set(loserId, 0);
@@ -2241,7 +2246,7 @@
                                         </div>
                                     )}
                                     {!frontsChecked && (
-                                        <div className="combine-box combine-box-warn">Couldn't check the article counts and fronts (the admin-judge-merge function may need redeploying), so the counts above are from the list. Combining never moves front membership.</div>
+                                        <div className="combine-box combine-box-warn">Couldn't check the article counts and fronts (the admin-judge-merge function may need redeploying), so the counts above are from the list. The kept story takes over a front if it has none.</div>
                                     )}
                                     <div className="combine-hint">Each merge is logged on the Judge tab (All verdicts) and can be undone there one story at a time with <strong>unmerge</strong>.</div>
                                 </>
@@ -6716,8 +6721,7 @@
                                             {s.status && s.status !== 'active' && !s.merged_into_story_id ? ` · ${s.status}` : ''}
                                         </div>
                                         {s.merged_into_story_id && (
-                                            // Combine/merge does not carry the front over (story_event is not repointed):
-                                            // the survivor needs filing by hand and this tombstone removing.
+                                            // Should not happen since migration 149: a merge moves the front, and filing a merged story is refused.
                                             <div style={{ fontSize: '0.75rem', color: '#f87171', marginTop: '2px' }}>
                                                 Combined into #{s.merged_into_story_id}. Remove this one, then add #{s.merged_into_story_id} with "Add a story by its number".
                                             </div>
@@ -8028,7 +8032,7 @@
                                         ))}
                                     </div>
                                     {!frontsChecked && (
-                                        <div className="combine-box combine-box-warn">Couldn't check the article counts and fronts (the admin-judge-merge function may need redeploying), so the counts above are approximate. Merging never moves front membership.</div>
+                                        <div className="combine-box combine-box-warn">Couldn't check the article counts and fronts (the admin-judge-merge function may need redeploying), so the counts above are approximate. The kept story takes over a front if it has none.</div>
                                     )}
                                 </>
                             )}

@@ -345,10 +345,11 @@ Full column contract: PRD §6 (`docs/features/events-tracker/prd.md`).
 | confidence | NUMERIC | CHECK 0-1 or NULL |
 | assigned_at / reassigned_at | TIMESTAMPTZ | |
 | reassigned_from_event_id | BIGINT | FK → events (SET NULL); makes assignment precision measurable |
+| via_merge_id | BIGINT | (149, ADO-636) the `story_merge_audit` row of the merge that brought this front to the story; NULL = filed on the story itself |
 | note | TEXT | (116, ADO-582) one-line rationale from the front assignment agent (`fronts-v1: ...`); NULL for sweep/hand rows. **Not anon-readable** |
 
 **RLS:** `story_event_anon_select` — anon sees memberships of published fronts only. Since migration 116 the anon grant is **column-level** (every column except `note`, same treatment as `tracker_pin.note`): an anon `select=*` on this table fails by design; nothing public reads it directly (the views read `story_id`/`event_id`).
-**Gotcha:** `merge_stories` does NOT repoint story_event (unlike article_story) — a member story merged away leaves the front counting a tombstone. Open Wave 2 decision.
+**Merges (149, ADO-636):** `merge_stories` moves the loser's row to the survivor when the survivor is on no front; otherwise the survivor keeps its own and the loser's row is deleted. The deleted or moved row is kept in `story_merge_audit.loser_front`, and `unmerge_story` puts it back. Trigger `trg_story_event_skip_merged` ignores an insert for a story that was merged away.
 
 ### `front_merge_backup_events` / `front_merge_backup_story_event` (ADO-610, created by a paste file, not a migration)
 **Purpose:** Undo data for a front merge. `front_merge_backup_events` keeps each retired front's settings before the merge (publish_state, published_at, sweep_*, agent_pattern), PK (merge_tag, event_id). `front_merge_backup_story_event` keeps every moved membership (story_id, from_event_id), PK (merge_tag, story_id). Generic on `merge_tag` so later merges (ADO-592 front review) reuse them.
@@ -721,7 +722,7 @@ Admin tab ignores all of them (never selects, never writes). Public frontend ren
 
 ### `story_merge_audit`
 **Purpose:** Pre-merge snapshot of the loser story's `article_story` membership so a wrong merge can be reversed (ADO-533; consumed by `unmerge_story`, ADO-537)
-**Migrations:** `101_clustering_judge_hardening.sql`, `105` adds `unmerged_at`
+**Migrations:** `101_clustering_judge_hardening.sql`, `105` adds `unmerged_at`, `149` adds `loser_front` and `loser_front_result`
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -731,6 +732,8 @@ Admin tab ignores all of them (never selects, never writes). Public frontend ren
 | loser_id / survivor_id | BIGINT | The pair |
 | loser_article_ids | TEXT[] | Snapshot of the loser's article ids (articles.id is TEXT `art-<uuid>`) |
 | unmerged_at | TIMESTAMPTZ | Non-NULL = snapshot consumed by `unmerge_story` (each snapshot reversible once) |
+| loser_front | JSONB | The loser's `story_event` row at merge time; NULL = it was on no front |
+| loser_front_result | TEXT | `moved` (survivor had none and took it), `same_front`, or `dropped` (survivor kept its own, different front) |
 
 ---
 
@@ -792,8 +795,8 @@ Admin tab ignores all of them (never selects, never writes). Public frontend ren
 | `attach_or_create_article()` | Idempotent article insertion with story matching |
 | `get_stories_needing_enrichment()` | Find unenriched stories for AI processing |
 | `increment_budget_with_limit()` | Atomic budget check + increment |
-| `merge_stories(p_loser_id, p_survivor_id, p_run_id)` | Server-side story merge: snapshot to `story_merge_audit`, repoint `article_story`, recompute survivor, tombstone loser (`status='merged_into'`). FOR UPDATE locks + per-run cap. service_role only |
-| `unmerge_story(p_loser_id, p_run_id)` | Reverse a merge from its unconsumed snapshot: restore articles still on the survivor, clear tombstone, recompute both, stamp `unmerged_at` (ADO-537). Loser always restores as `active` (pre-merge status not snapshotted — harmless while lifecycle disabled). service_role only |
+| `merge_stories(p_loser_id, p_survivor_id, p_run_id)` | Server-side story merge: snapshot to `story_merge_audit`, repoint `article_story`, carry the front over (149), recompute survivor, tombstone loser (`status='merged_into'`). FOR UPDATE locks + per-run cap. service_role only |
+| `unmerge_story(p_loser_id, p_run_id)` | Reverse a merge from its unconsumed snapshot: restore articles still on the survivor and the loser's front (149), clear tombstone, recompute both, stamp `unmerged_at` (ADO-537). Loser always restores as `active` (pre-merge status not snapshotted — harmless while lifecycle disabled). service_role only |
 | `recompute_story_from_members(p_story_id)` | Rebuild a story's centroid/entities/`source_count` from actual `article_story` members (ADO-537). service_role only |
 
 ---

@@ -372,10 +372,12 @@ test('plan: already-merged stories and missing stories are flagged, not counted,
   assert.ok(plan.every((p) => !('target' in p)));
 });
 
-test('plan: a story on a front the kept story is not on gets a warning', () => {
+test('plan: a story on a front the kept story is not on gets a note, and later pairs count with the front it took over', () => {
   const front = { event_id: 4, name: 'The Epstein Files' };
   const plan = buildPairPlan([{ key: 'a', survivorId: 1, loserId: 2 }], { 1: preview(1), 2: preview(2, { front }) });
-  assert.match(plan[0].notes[0], /front "The Epstein Files"; merging does not move front membership/);
+  assert.deepEqual(plan[0].notes, ['#1 takes over the front "The Epstein Files" from #2.']);
+  const chain = buildPairPlan([{ key: 'a', survivorId: 2, loserId: 3 }, { key: 'b', survivorId: 1, loserId: 2 }], { 1: preview(1), 2: preview(2), 3: preview(3, { front }) });
+  assert.deepEqual(chain[1].notes, ['#1 takes over the front "The Epstein Files" from #2.']);
   const same = buildPairPlan([{ key: 'a', survivorId: 1, loserId: 2 }], { 1: preview(1, { front }), 2: preview(2, { front }) });
   assert.deepEqual(same[0].notes, []);
 });
