@@ -4,7 +4,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { useFeatureFlag } from '@/hooks/useFeatureFlag';
 import { ErrorState } from '@/edge-states/ErrorState';
 import { alarmPalette } from '@/tokens';
-import { fmtDate } from '@/lib/date-utils';
+import { courtDay, fmtDate } from '@/lib/date-utils';
 import { track, toAnalyticsItemType } from '@/lib/analytics';
 import {
   fetchTrackerPage,
@@ -64,6 +64,8 @@ const VIEW_STOPS: { label: string; view: TrackerView }[] = [
   { label: 'Alarm 3+', view: 3 },
   { label: 'Only 5', view: 5 },
 ];
+
+const fmtEntryDate = (source: string, date: string) => fmtDate(source === 'scotus' ? courtDay(date) : date);
 
 const INAUGURATION = new Date(`${TERM_START}T00:00:00`);
 
@@ -518,7 +520,7 @@ export function TrackerSpine({ standalone = false }: TrackerSpineProps) {
         ...mono, fontSize: 10, color: theme.dim, background: theme.bg,
         border: `1px dashed ${theme.dim}`, padding: '5px 12px', display: 'inline-block',
       }}>
-        {SOURCE_LABELS[g.source]}{g.from === null ? '' : ` before ${fmtDate(g.from)}`} not loaded yet · load earlier ↓
+        {SOURCE_LABELS[g.source]}{g.from === null ? '' : ` before ${fmtEntryDate(g.source, g.from)}`} not loaded yet · load earlier ↓
       </span>
     </div>
   );
@@ -615,7 +617,7 @@ export function TrackerSpine({ standalone = false }: TrackerSpineProps) {
           }} />
         )}
         <time style={{ ...mono, display: 'block', fontSize: 10, color: accent }}>
-          {fmtDate(e.date)}
+          {fmtEntryDate(e.source, e.date)}
           {/* Entry type always visible: the front tag below replaces the source
               tag on front members, so without this a reader can't tell a story
               from an EO or a ruling at a glance (Josh, August 29, 2026) */}
