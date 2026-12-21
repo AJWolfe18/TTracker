@@ -33,5 +33,6 @@ Josh saw the list of removed and moved rules before the push. The old file: `git
 1. ADO-656: Josh tries "Merge selected" on the PROD Judge tab at phone width. ADO-633: look at the PROD Feeds tab.
 2. ADO-660: close it once a scheduled Track Pardons run passes. Next pardons work is ADO-661.
 3. From November 29: finish the ADO-556 re-rate, and run `npm run verify:prod` for ADO-645, 644 and 642.
-4. Not carded, Josh to decide: OpenAI spend is not recorded in `budgets`; a no-credits failure looks like any other alert;
-   the tag step asks OpenAI again, every run, about articles that truly have no entities.
+4. Outage follow-ups, carded: ADO-662 (OpenAI spend is not recorded, so the $5 daily cap never triggers; `budgets` has had
+   no new rows since August 20), ADO-663 (an alert that says when OpenAI is out of credits) and ADO-664 (the news job
+   re-tags articles that have nothing to tag). Recommended order: 662, 663, 664.
