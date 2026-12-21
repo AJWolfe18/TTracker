@@ -55,7 +55,7 @@ until step 5, because TEST's site, database and functions are shared.
    tree", then `npm run codex:review -- <brief.md>`. Fix findings, re-run (see the round limits below), report to Josh.
 5. Commit and push to `test`, then apply TEST migrations and deploy TEST edge functions.
 6. Check every acceptance criterion, then move the card to Testing. `/end-work` runs whichever of steps 1 to 6 are still
-   open, then saves memory and writes the handoff. Bugs have no Testing state in ADO: move a Bug to Resolved instead.
+   open, then saves memory and writes the handoff.
 
 **Skip steps 2 to 4** only for typo fixes, single-line changes, config tweaks and docs-only changes.
 

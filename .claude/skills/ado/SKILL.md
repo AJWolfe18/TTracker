@@ -56,11 +56,8 @@ New → Todo → Active → Testing → Ready for Prod → Closed
 | **Closed** | Done, deployed to PROD | Fully complete |
 | **Removed** | Cancelled/deleted | Won't do |
 
-**NOTE:** We don't use "Resolved" for User Stories - go straight to "Closed" after PROD deploy.
-
-**Bug work items use a different state model:** New / Active / Resolved / Closed only — the API
-rejects "Testing"/"Ready for Prod" on Bugs (verified 2026-08-05, ADO-540). Use **Resolved** for
-"fix deployed, awaiting verification", then Closed.
+Bugs and User Stories use the same path, except that Bugs have no Todo or Removed state. Both also have a "Resolved" state
+that we don't use: go straight to "Closed" after PROD deploy.
 
 ---
 
@@ -156,8 +153,7 @@ Write gotchas:
 - A failed write returns HTTP 200-looking JSON with a `message` and a null `id`. Always print `message`.
 - `TF401289: The current user does not have permissions to create tags` - the PAT can apply existing
   tags but cannot create new ones. Drop `/fields/System.Tags` (or use an existing tag) and retry.
-- Bugs: the body field is `/fields/Microsoft.VSTS.TCM.ReproSteps`, not `System.Description`. Bugs also
-  use New / Active / Resolved / Closed only (see the state note above).
+- Bugs: the body field is `/fields/Microsoft.VSTS.TCM.ReproSteps`, not `System.Description`.
 - A new item is created in `New`; move it with a second PATCH.
 - Description, ReproSteps, Acceptance Criteria and History are rich text: write HTML (`<p>`, `<b>`, `<ul><li>`,
   `<h3>`, `<a href>`), never plain text or markdown. Acceptance criteria are a `<ul>` list.
