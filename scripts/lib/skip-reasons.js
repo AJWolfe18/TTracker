@@ -25,7 +25,7 @@ export const PIPELINES = Object.freeze({
   RSS_FETCH:          'rss_fetch',          // scripts/rss/fetch_feed.js — freshness filter, dedup rejection
   RSS_ENRICHMENT:     'rss_enrichment',     // scripts/rss-tracker-supabase.js — OpenAI spend not recorded (ADO-662)
   EMBEDDINGS:         'embeddings',         // scripts/rss-tracker-supabase.js — embedding failures
-  ENTITY_EXTRACTION:  'entity_extraction',  // scripts/enrichment/extract-article-entities-inline.js — parse/API errors
+  ENTITY_EXTRACTION:  'entity_extraction',  // scripts/enrichment/extract-article-entities-inline.js — parse/API errors; scripts/rss/tagging-queue.js — failed tagging tries (ADO-664)
   ENTITY_AGGREGATION: 'entity_aggregation', // scripts/aggregate-story-entities.js — no entities, empty articles
   STORY_ENRICHMENT:   'story_enrichment',   // scripts/enrichment/enrich-stories-inline.js — no-articles failure
   PARDONS_INGEST:     'pardons_ingest',     // scripts/ingest/doj-pardons-scraper.js — staleness tripwire, header parse drift, untyped mixed-section rows, refused inserts
@@ -36,7 +36,7 @@ export const PIPELINES = Object.freeze({
   SCOTUS_FETCH:       'scotus_fetch',       // scripts/scotus/fetch-cases.js — cluster skipped before processing (ADO-493); scripts/scotus/record-backup-skip.js — whole scheduled run skipped by the backup guard (ADO-644)
   LABEL_BACKFILL:     'label_backfill',     // record_action_labels() RPC (migration 125) — backfill label not written, or written but uncertain (ADO-594)
   DAILY_HEALTH_CHECK: 'daily_health_check', // scripts/lib/daily-check-claim.js — a daily check (ingest health, Stories digest) another run already did today (ADO-645)
-  CLUSTERING:         'clustering',         // scripts/rss/candidate-generation.js — an article's ANN candidate lookup failed (ADO-635)
+  CLUSTERING:         'clustering',         // scripts/rss/candidate-generation.js — an article's ANN candidate lookup failed (ADO-635); scripts/rss-tracker-supabase.js — articles waiting for tags or not grouped (ADO-664)
   STORY_MAINTENANCE:  'story_maintenance',  // scripts/rss/story-maintenance.js — story aging or the weekly embedding retirement failed or fell behind (ADO-646)
 });
 
@@ -49,7 +49,10 @@ export const REASONS = Object.freeze({
   NO_ARTICLES:           'no_articles',           // story/entity aggregation had zero articles linked
   NO_ENTITIES:           'no_entities',           // entity aggregation found no entities
   EMBEDDING_FAILURE:     'embedding_failure',     // single-attempt embedding call failed
-  MAX_RETRIES_EXCEEDED:  'max_retries_exceeded',  // embedding retried too many times
+  MAX_RETRIES_EXCEEDED:  'max_retries_exceeded',  // embedding or tagging (ADO-664) retried too many times
+  TAGGING_FAILED:        'tagging_failed',        // news job: one failed try to tag an article (metadata.step, attempt); these rows are the retry counter (ADO-664)
+  WAITING_FOR_TAGS:      'waiting_for_tags',      // news job: embedded articles held back from grouping until they are tagged; metadata.articles = how many (ADO-664)
+  GROUPING_FAILED:       'grouping_failed',       // news job: one article could not be grouped into a story this run; the next run tries again (ADO-664)
   PARSE_ERROR:           'parse_error',           // JSON/response parse failed
   API_ERROR:             'api_error',             // external API call errored
   STALENESS_TRIPWIRE:    'staleness_tripwire',    // source has newer data than DB but run inserted nothing

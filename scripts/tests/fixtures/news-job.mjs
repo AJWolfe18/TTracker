@@ -7,27 +7,36 @@ process.env.OPENAI_API_KEY ||= 'test-key';
 const { RSSTracker } = await import('../../rss-tracker-supabase.js');
 const { meterOpenAI } = await import('../../lib/openai-spend.js');
 
+const MAX_ROWS = 1000; // like PostgREST, whatever limit is asked for
+const sorted = (list, by, ascending) => [...list].sort((a, b) => (a[by] < b[by] ? -1 : 1) * (ascending ? 1 : -1));
+
+/** The rows an RPC returns, with the filters PostgREST applies on top. */
+function rpcQuery(answer) {
+  let shape = (list) => list, max = MAX_ROWS;
+  const then = (step) => { const before = shape; shape = (list) => step(before(list)); return query; };
+  const query = {
+    select: () => query,
+    order: (by, { ascending = true } = {}) => then((list) => sorted(list, by, ascending)),
+    gt: (column, value) => then((list) => list.filter((row) => row[column] > value)),
+    limit: (n) => { max = Math.min(n, MAX_ROWS); return query; },
+    then: (resolve, reject) => answer.then((result) => (Array.isArray(result?.data) ? { ...result, data: shape(result.data).slice(0, max) } : result)).then(resolve, reject),
+  };
+  return query;
+}
+
 /** Tables are plain arrays of rows. Only the filters the news job uses are supported. */
 export function fakeDb(tables = {}, { rpc = async () => ({ data: null, error: null }), fail = {} } = {}) {
   const rows = (table) => (tables[table] ??= []);
   const rpcCalls = [];
   const isNull = (value) => value === null || value === undefined;
-  const orFilter = (expression) => {
-    const tests = expression.split(',').map((part) => {
-      const [, column, condition] = /^(\w+)\.(is\.null|eq\.\[\])$/.exec(part) ?? [];
-      if (!column) throw new Error(`fakeDb cannot read or(${expression})`);
-      return condition === 'is.null' ? (row) => isNull(row[column]) : (row) => row[column]?.length === 0;
-    });
-    return (row) => tests.some((matches) => matches(row));
-  };
 
   const from = (table) => {
     const filters = [];
-    let patch = null, max = Infinity, sort = null;
+    let patch = null, max = MAX_ROWS, sort = null;
     const run = () => {
       if (fail[table]) return { data: null, error: { message: fail[table] }, count: null };
       let found = rows(table).filter((row) => filters.every((keep) => keep(row)));
-      if (sort) found = [...found].sort((a, b) => (a[sort.by] < b[sort.by] ? -1 : 1) * (sort.ascending ? 1 : -1));
+      if (sort) found = sorted(found, sort.by, sort.ascending);
       found = found.slice(0, max);
       if (patch) found.forEach((row) => Object.assign(row, patch));
       return { data: found.map((row) => ({ ...row })), error: null, count: found.length };
@@ -38,7 +47,7 @@ export function fakeDb(tables = {}, { rpc = async () => ({ data: null, error: nu
       update: (values) => { patch = values; return query; },
       insert: async (row) => {
         if (fail[table]) return { error: { message: fail[table] } };
-        rows(table).push({ created_at: new Date().toISOString(), ...row });
+        rows(table).push({ id: rows(table).length + 1, created_at: new Date().toISOString(), ...row });
         return { error: null };
       },
       eq: (column, value) => where((row) => row[column] === value),
@@ -47,18 +56,18 @@ export function fakeDb(tables = {}, { rpc = async () => ({ data: null, error: nu
         if (existing) Object.assign(existing, row); else rows(table).push({ ...row });
         return query.eq(onConflict, row[onConflict]);
       },
+      gt: (column, value) => where((row) => row[column] > value),
       gte: (column, value) => where((row) => row[column] >= value),
       in: (column, values) => where((row) => values.includes(row[column])),
       is: (column) => where((row) => isNull(row[column])),
-      or: (expression) => where(orFilter(expression)),
       order: (by, { ascending = true } = {}) => { sort = { by, ascending }; return query; },
-      limit: (n) => { max = n; return query; },
+      limit: (n) => { max = Math.min(n, MAX_ROWS); return query; },
       single: async () => { const { data, error } = run(); return { data: data?.[0] ?? null, error }; },
       then: (resolve, reject) => Promise.resolve().then(run).then(resolve, reject),
     };
     return query;
   };
-  return { from, tables, rpcCalls, rpc: async (name, args) => { rpcCalls.push({ name, args }); return rpc(name, args); } };
+  return { from, tables, rpcCalls, rpc: (name, args) => { rpcCalls.push({ name, args }); return rpcQuery(rpc(name, args)); } };
 }
 
 const usage = (prompt_tokens, completion_tokens = 0) => ({ prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens });

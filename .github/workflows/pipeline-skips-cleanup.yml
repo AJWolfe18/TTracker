@@ -1,7 +1,8 @@
 name: Pipeline Skips Cleanup (PROD scheduled)
 
 # ADO-466: Silent Skip Visibility
-# Deletes pipeline_skips rows older than 30 days to cap table size.
+# Deletes pipeline_skips rows older than 35 days to cap table size. Not less than 32: the news job counts
+# its tagging tries in these rows for up to 32 days (scripts/rss/tagging-queue.js, ADO-664).
 # Runs daily at 04:00 UTC (low-traffic window).
 
 on:
@@ -10,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       retention_days:
-        description: "Retention window in days (default 30)"
+        description: "Retention window in days (default 35)"
         required: false
-        default: "30"
+        default: "35"
         type: string
 
 concurrency:
@@ -29,7 +30,7 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-      RETENTION_DAYS: ${{ github.event.inputs.retention_days || '30' }}
+      RETENTION_DAYS: ${{ github.event.inputs.retention_days || '35' }}
     steps:
       - name: Delete rows older than retention window
         run: |
