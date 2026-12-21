@@ -207,6 +207,7 @@ UPDATE public.pardons p
     ('Hawaii',                                                                                'District of Hawaii'),
     ('Kansas',                                                                                'District of Kansas'),
     ('Maryland',                                                                              'District of Maryland'),
+    ('Middle District of Tennessee _',                                                        'Middle District of Tennessee'),
     ('Middle Tennessee',                                                                      'Middle District of Tennessee'),
     ('N/A',                                                                                   NULL),
     ('New Jersey',                                                                            'District of New Jersey'),
