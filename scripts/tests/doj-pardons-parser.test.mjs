@@ -620,6 +620,7 @@ await test('24. Descriptive words before the type are accepted, and the type is 
     ['December 2, 2026 – 1 Posthumous Commutation', 'commutation'],
     ['December 2, 2026 - 2 Full and Unconditional Pardons', 'pardon'],
     ['December 2, 2026 - 3 Pre-emptive Pardons', 'pre_emptive'],
+    ['December 2, 2026 – 3 Pre\u2011emptive Pardons', 'pre_emptive'], // non-breaking hyphen
     ['December 2, 2026 - 2 Posthumous Pardons (Amended)', 'pardon'],
     ['December 2, 2026 - 2 Posthumous Pardons and 1 Conditional Commutation', null], // both types: the warrant decides
   ];
@@ -631,16 +632,20 @@ await test('24. Descriptive words before the type are accepted, and the type is 
   }
 });
 
-await test('25. A heading without a readable day still lands in unparsedHeaders (the run fails), whatever words it uses', () => {
+await test('25. A heading without a readable date, or that is not a grant, still lands in unparsedHeaders (the run fails), whatever words it uses', () => {
   const headings = [
     'Sometime in 2027 – 2 Posthumous Pardons', // new Date('Sometime in 2027') is January 1, 2027
     'December 2026 – 2 Pardons',
     'December 2, 2026 – Two Posthumous Pardons',
     'December 2, 2026 – 2 Posthumous Reprieves',
+    'December 2, 26 – 2 Pardons',
+    'December 2 – 2 Pardons',
+    'December 2, 2026 – 2 Revoked Pardons',
+    'December 2, 2026 – 2 Pardons (Rescinded)',
   ];
   for (const heading of headings) {
     const { pardons, unparsedHeaders } = parseDOJHtml(page(`<h3>${heading}</h3><table><tbody>${personRow('Dropped Person')}</tbody></table>`));
-    assert.deepEqual(unparsedHeaders, [heading]);
+    assert.equal(unparsedHeaders.length, 1, heading);
     assert.equal(pardons.length, 0, heading);
   }
 });

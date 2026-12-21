@@ -116,18 +116,26 @@ const GRANT_COUNT = String.raw`\d+\s*(?:[a-z-]+\s+){0,3}(?:pardon|commutation)s?
 // " - 16 Pardons and 6 Commutations"
 const COUNT_SUFFIX = new RegExp(String.raw`\s*-\s*${GRANT_COUNT}(?:\s+and\s+${GRANT_COUNT})?`, 'gi');
 
+// A section of these must never be stored as grants
+const NOT_A_GRANT = /revo[ck]|rescind|rescission|denied|denial|withdr|void|cancel/i;
+
 /**
- * Parse date from header text
+ * Section heading with plain dashes and single spaces. ADO-550: DOJ switched from hyphen
+ * to en dash in 2026 ("February 12, 2026 – 7 Pardons") and every new section was skipped.
+ */
+function normalizeHeading(text) {
+  return plainDashes(text).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Parse date from a normalized heading (normalizeHeading)
  * @param {string} headerText - e.g., "January 21, 2025 - 1 Pardon" or "May 28, 2025 - 16 Pardons and 6 Commutations"
- * @returns {string} ISO date string (YYYY-MM-DD)
+ * @returns {string|null} ISO date (YYYY-MM-DD), or null when the heading is not a readable grant date
  */
 function parsePardonDate(headerText) {
-  // ADO-550: DOJ switched newer section headers from hyphen to en dash
-  // ("February 12, 2026 – 7 Pardons") which made every 2026+ section parse to
-  // null and get silently skipped. Normalize all unicode dash/space variants
-  // BEFORE the count-suffix regex so both markups parse.
-  const normalized = plainDashes(headerText).replace(/ /g, ' ');
-  const cleaned = normalized
+  if (NOT_A_GRANT.test(headerText)) return null;
+
+  const cleaned = headerText
     .replace(/\([^)]*\)/g, ' ') // "(Amended)"
     .replace(COUNT_SUFFIX, '')
     .trim();
@@ -211,7 +219,7 @@ export function parseDOJHtml(html) {
   for (const element of elements) {
     // H3 = Date header
     if (element.tagName === 'H3') {
-      const headerText = element.textContent.trim();
+      const headerText = normalizeHeading(element.textContent);
 
       // Skip anchor-only h3 elements
       if (!headerText || headerText.length < 5) continue;
@@ -220,9 +228,9 @@ export function parseDOJHtml(html) {
       currentClemencyType = parseClemencyType(headerText);
       currentHeadingMixed = headingNamesBothTypes(headerText);
 
-      // A header that mentions a year but didn't parse means DOJ changed the
+      // A header that names a year or a grant but didn't parse means DOJ changed the
       // markup again and we are about to silently drop its section — track it.
-      if (!currentDate && /\b20\d{2}\b/.test(headerText)) {
+      if (!currentDate && /\b20\d{2}\b|pardon|commutation/i.test(headerText)) {
         unparsedHeaders.push(headerText);
       }
 
