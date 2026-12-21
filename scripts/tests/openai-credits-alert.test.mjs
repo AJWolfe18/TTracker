@@ -115,6 +115,22 @@ await test('the next day posts one reminder, even when the articles cannot be co
   assert.match(sent[0].description, /the number could not be read/);
 });
 
+await test('after a top-up, a backlog is tagged as fast as it is embedded, so nothing is grouped untagged', async () => {
+  const articles = Array.from({ length: 120 }, (_, i) => ({ id: `a${i}`, title: `T${i}`, content: 'C', embedding_v1: null, entities: null, topic_slug: null, created_at: new Date(Date.now() - i * 60_000).toISOString() }));
+  const job = newsJob(fakeDb({ articles }), fakeOpenAI());
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn) => realSetTimeout(fn, 0); // skip the pause between articles
+  try {
+    await job.enrichArticles();
+    await job.extractArticleEntitiesPhase();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  const embedded = articles.filter((a) => a.embedding_v1);
+  assert.equal(embedded.length, 50);
+  assert.ok(embedded.every((a) => a.entities && a.topic_slug));
+});
+
 await test('workflows: the general alert is silenced only by a delivered credits alert with nothing else broken', () => {
   for (const name of ['prod', 'test']) {
     const yml = fs.readFileSync(new URL(`../../.github/workflows/rss-tracker-${name}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');

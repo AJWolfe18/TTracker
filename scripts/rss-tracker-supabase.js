@@ -35,6 +35,9 @@ import { alertOutOfCredits } from './monitoring/alert-openai-credits.js';
 
 const RUNTIME_LIMIT_MS = 4 * 60 * 1000; // 4 minutes
 const MAX_FEEDS_PER_RUN = 30;
+// Embeddings and tags take the same newest articles. An article is grouped as soon as it has an embedding,
+// so embedding more than the run can tag would group a backlog untagged and split stories (ADO-663).
+const MAX_ARTICLES_PER_RUN = 50;
 const DAILY_BUDGET_LIMIT = 5.00; // $5/day
 const SAVE_SPEND_EVERY_CALLS = 25; // a run killed by the step timeout loses at most this many calls
 const ESTIMATED_COST_PER_STORY = 0.003; // GPT-4o-mini average
@@ -265,7 +268,7 @@ export class RSSTracker {
         .select('id, title, content, excerpt')
         .is('embedding_v1', null))
         .order('created_at', { ascending: false })
-        .limit(100);
+        .limit(MAX_ARTICLES_PER_RUN);
       let { data: articles, error } = await articlesToEmbed();
       if (error?.code === '42703') {
         this.retiredColumn = false;
@@ -413,7 +416,7 @@ export class RSSTracker {
         .select('id, title, content, excerpt, entities, topic_slug')
         .or('entities.is.null,entities.eq.[],topic_slug.is.null')
         .order('created_at', { ascending: false })
-        .limit(50);
+        .limit(MAX_ARTICLES_PER_RUN);
 
       if (error) {
         await this.recordProblem(PIPELINES.ENTITY_EXTRACTION, REASONS.PHASE_FAILED, 'rss_entity_extraction', `could not read the articles (${error.message})`);
