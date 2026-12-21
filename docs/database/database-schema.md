@@ -182,11 +182,11 @@ VALUES (
 | Column | Type | Description |
 |--------|------|-------------|
 | day | DATE | Primary key |
-| cap_usd | NUMERIC | Daily spending cap (default: $50) |
+| cap_usd | NUMERIC | The daily cap the admin page shows. The news job writes $5 (`DAILY_BUDGET_LIMIT`); the column default is still $50 |
 | spent_usd | NUMERIC | Amount spent |
 | openai_calls | INTEGER | API call count |
 
-**Budget Enforcement:** Checked before OpenAI calls in `rss-tracker-supabase.js`
+**Budget Enforcement:** Written and checked by the news job (`scripts/lib/openai-spend.js`), one row per UTC day
 
 ---
 

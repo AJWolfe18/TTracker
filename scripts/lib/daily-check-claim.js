@@ -45,6 +45,12 @@ export const WEEKLY_CHECKS = Object.freeze({
   REVIEW_PARDONS: 'review_pardons', //   ... --domain pardons
 });
 
+// Alerts for a problem that lasts: the first failed run of a day posts, the rest stay quiet. Also apart
+// from DAILY_CHECKS, because a day without the problem has no claim.
+export const PROBLEM_ALERTS = Object.freeze({
+  OPENAI_CREDITS: 'openai_out_of_credits', // scripts/monitoring/alert-openai-credits.js
+});
+
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 /** The week a weekly claim is for: the date of that week's Monday in Central time ("2026-11-30"). */
