@@ -35,9 +35,6 @@ import { alertOutOfCredits } from './monitoring/alert-openai-credits.js';
 
 const RUNTIME_LIMIT_MS = 4 * 60 * 1000; // 4 minutes
 const MAX_FEEDS_PER_RUN = 30;
-// Embeddings and tags take the same newest articles. An article is grouped as soon as it has an embedding,
-// so embedding more than the run can tag would group a backlog untagged and split stories (ADO-663).
-const MAX_ARTICLES_PER_RUN = 50;
 const DAILY_BUDGET_LIMIT = 5.00; // $5/day
 const SAVE_SPEND_EVERY_CALLS = 25; // a run killed by the step timeout loses at most this many calls
 const ESTIMATED_COST_PER_STORY = 0.003; // GPT-4o-mini average
@@ -268,7 +265,7 @@ export class RSSTracker {
         .select('id, title, content, excerpt')
         .is('embedding_v1', null))
         .order('created_at', { ascending: false })
-        .limit(MAX_ARTICLES_PER_RUN);
+        .limit(100);
       let { data: articles, error } = await articlesToEmbed();
       if (error?.code === '42703') {
         this.retiredColumn = false;
@@ -416,7 +413,7 @@ export class RSSTracker {
         .select('id, title, content, excerpt, entities, topic_slug')
         .or('entities.is.null,entities.eq.[],topic_slug.is.null')
         .order('created_at', { ascending: false })
-        .limit(MAX_ARTICLES_PER_RUN);
+        .limit(50);
 
       if (error) {
         await this.recordProblem(PIPELINES.ENTITY_EXTRACTION, REASONS.PHASE_FAILED, 'rss_entity_extraction', `could not read the articles (${error.message})`);
@@ -500,6 +497,34 @@ export class RSSTracker {
   // ===================================================================
 
   /**
+   * Articles the tag step has not reached yet wait for the next run (ADO-663): grouped without tags they
+   * miss the entity and topic signals, and split stories. It matters after an outage, when a run embeds more
+   * articles than it can tag.
+   */
+  async holdUntagged(articles) {
+    const { data, error } = await this.supabase
+      .from('articles')
+      .select('id')
+      .in('id', articles.map((article) => article.id))
+      .is('entities', null);
+    if (error) {
+      await this.recordProblem(PIPELINES.CLUSTERING, REASONS.PHASE_FAILED, 'rss_clustering', `could not check for untagged articles, so none were held back (${error.message})`);
+      return articles;
+    }
+    if (!data.length) return articles;
+    say(`[RSS] ${data.length} articles are not tagged yet and wait for the next run`);
+    await recordSkip(this.supabase, {
+      pipeline: PIPELINES.CLUSTERING,
+      reason: REASONS.AWAITING_TAGS,
+      entity_type: 'pipeline',
+      entity_id: 'rss_clustering',
+      metadata: { count: data.length }
+    });
+    const untagged = new Set(data.map((article) => article.id));
+    return articles.filter((article) => !untagged.has(article.id));
+  }
+
+  /**
    * Cluster unclustered articles into stories using hybrid scoring.
    * TTRC-299: Now calls clusterArticle() directly for semantic clustering.
    * RPC only returns articles with embeddings (migration 042).
@@ -522,7 +547,7 @@ export class RSSTracker {
 
       // TTRC-299: Use hybrid clustering (validated in TTRC-236)
       // clusterArticle() is the single source of truth for all clustering decisions
-      for (const article of articles) {
+      for (const article of await this.holdUntagged(articles)) {
         // Runtime guard
         if (Date.now() - this.startTime > RUNTIME_LIMIT_MS) {
           console.log('⏱ Runtime limit reached, stopping clustering');

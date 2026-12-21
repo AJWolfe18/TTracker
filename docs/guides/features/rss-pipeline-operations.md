@@ -10,9 +10,9 @@ One GitHub Actions job: `.github/workflows/rss-tracker-prod.yml` on `main` (PROD
 
 **1. `node scripts/rss-tracker-supabase.js`** (TTRC-266). It wraps up after 4 minutes; GitHub kills the step at 5.
 - **Fetch.** Up to 30 active feeds, oldest fetch first, plus up to 5 broken feeds that are due their once-a-day retry (`scripts/rss/feed-health.js`). `scripts/rss/fetch_feed.js` stores the new articles.
-- **Embed.** Up to 50 articles that have no embedding yet, newest first (OpenAI): the same number as the next step, so a backlog is never grouped untagged. Skipped for the rest of the day once today's `budgets.spent_usd` reaches $5.
+- **Embed.** Up to 100 articles that have no embedding yet, newest first (OpenAI). Skipped for the rest of the day once today's `budgets.spent_usd` reaches $5.
 - **Entity extraction.** Entities and a topic slug for up to 50 articles (GPT-4o-mini). Skipped for the rest of the day once today's `budgets.spent_usd` reaches $5.
-- **Cluster.** Each new article joins a matching story or starts one (`scripts/rss/hybrid-clustering.js`). How matching works: [docs/architecture/clustering-scoring.md](../../architecture/clustering-scoring.md).
+- **Cluster.** Each new article joins a matching story or starts one (`scripts/rss/hybrid-clustering.js`). An article the tag step has not reached yet waits for the next run (`clustering` / `awaiting_tags` in the Failures tab). How matching works: [docs/architecture/clustering-scoring.md](../../architecture/clustering-scoring.md).
 - **Run stats.** One row in `admin.run_stats`.
 
 Story summaries are not written here. The Claude Stories agent enriches new stories on its own schedule; the old GPT path only runs when the repository variable `ENABLE_LEGACY_STORY_ENRICHMENT` is `true`.
