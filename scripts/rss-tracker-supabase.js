@@ -199,7 +199,7 @@ export class RSSTracker {
 
   /** Reads what was already spent today, once per run, before the first OpenAI call. */
   async loadSpend() {
-    const error = await this.spend.load(this.supabase);
+    const error = await this.spend.openDay(this.supabase);
     // Carry on: one run costs a few cents at most, and stopping would stop the news.
     if (error) await this.reportSpendProblem('read', `today's OpenAI spend could not be read (${error}), so the daily cap only counts this run`);
   }
@@ -209,15 +209,9 @@ export class RSSTracker {
     if (this.spend.unsavedCalls >= SAVE_SPEND_EVERY_CALLS) await this.spend.save(this.supabase); // a failure is retried, and reported by saveSpend
     if (!this.spend.atLimit()) return false;
     const spent = this.spend.spentTodayUsd;
-    say(`[RSS] Daily OpenAI cap reached ($${spent.toFixed(4)} of $${DAILY_BUDGET_LIMIT}), stopping ${phase}`);
-    this.markPartial();
-    await recordSkip(this.supabase, {
-      pipeline,
-      reason: REASONS.BUDGET_EXCEEDED,
-      entity_type: 'pipeline',
-      entity_id: phase,
-      metadata: { spent_usd: spent, limit: DAILY_BUDGET_LIMIT, day: this.spend.day }
-    });
+    await this.recordProblem(pipeline, REASONS.BUDGET_EXCEEDED, phase,
+      `daily OpenAI cap reached ($${spent.toFixed(4)} of $${DAILY_BUDGET_LIMIT})`,
+      { spent_usd: spent, limit: DAILY_BUDGET_LIMIT, day: this.spend.day });
     return true;
   }
 
@@ -233,18 +227,16 @@ export class RSSTracker {
 
   async reportSpendProblem(stage, message) {
     say(`::warning title=OpenAI spend not fully recorded::${message.replace(/\s+/g, ' ')}`);
-    this.markPartial();
-    await recordSkip(this.supabase, {
-      pipeline: PIPELINES.RSS_ENRICHMENT,
-      reason: REASONS.SPEND_NOT_RECORDED,
-      entity_type: 'pipeline',
-      entity_id: 'openai_spend',
-      metadata: { stage, message }
-    });
+    await this.recordProblem(PIPELINES.RSS_ENRICHMENT, REASONS.SPEND_NOT_RECORDED, 'openai_spend', message, { stage });
   }
 
-  markPartial() {
+  /** A phase that stopped early or could not do its work: the run is not a full success, and a skip row says why. */
+  async recordProblem(pipeline, reason, phase, message, metadata = {}) {
+    say(`[RSS] ${phase}: ${message}`);
     if (this.runStatus === 'success') this.runStatus = 'partial_success';
+    await recordSkip(this.supabase, {
+      pipeline, reason, entity_type: 'pipeline', entity_id: phase, metadata: { message, ...metadata }
+    });
   }
 
   // ===================================================================
@@ -279,7 +271,7 @@ export class RSSTracker {
       }
 
       if (error) {
-        console.error('❌ Failed to query articles for embedding:', error.message);
+        await this.recordProblem(PIPELINES.EMBEDDINGS, REASONS.PHASE_FAILED, 'rss_embeddings', `could not read the articles (${error.message})`);
         return;
       }
 
@@ -293,7 +285,7 @@ export class RSSTracker {
       for (const article of articles) {
         // Runtime guard: stop at 60% to leave room for clustering + enrichment
         if (Date.now() - this.startTime > RUNTIME_LIMIT_MS * 0.6) {
-          console.log('⏱ Runtime limit approaching (60%), stopping embeddings');
+          await this.recordProblem(PIPELINES.EMBEDDINGS, REASONS.TIME_LIMIT, 'rss_embeddings', 'out of time, the rest waits for the next run');
           break;
         }
         if (await this.budgetReached(PIPELINES.EMBEDDINGS, 'rss_embeddings')) break;
@@ -395,7 +387,7 @@ export class RSSTracker {
 
     } catch (err) {
       if (isFatalOpenAIError(err)) throw err;
-      console.error('❌ enrichArticles() failed:', err.message);
+      await this.recordProblem(PIPELINES.EMBEDDINGS, REASONS.PHASE_FAILED, 'rss_embeddings', err.message);
     }
   }
 
@@ -422,7 +414,7 @@ export class RSSTracker {
         .limit(50);
 
       if (error) {
-        console.error('[RSS] Failed to query articles for entity extraction:', error.message);
+        await this.recordProblem(PIPELINES.ENTITY_EXTRACTION, REASONS.PHASE_FAILED, 'rss_entity_extraction', `could not read the articles (${error.message})`);
         return;
       }
 
@@ -437,7 +429,7 @@ export class RSSTracker {
       for (const article of articles) {
         // Runtime guard
         if (Date.now() - this.startTime > RUNTIME_LIMIT_MS * 0.7) {
-          console.log('[RSS] Runtime limit approaching (70%), stopping extraction');
+          await this.recordProblem(PIPELINES.ENTITY_EXTRACTION, REASONS.TIME_LIMIT, 'rss_entity_extraction', 'out of time, the rest waits for the next run');
           break;
         }
         if (await this.budgetReached(PIPELINES.ENTITY_EXTRACTION, 'rss_entity_extraction')) break;
@@ -494,7 +486,7 @@ export class RSSTracker {
 
     } catch (err) {
       if (isFatalOpenAIError(err)) throw err;
-      console.error('[RSS] extractArticleEntitiesPhase() failed:', err.message);
+      await this.recordProblem(PIPELINES.ENTITY_EXTRACTION, REASONS.PHASE_FAILED, 'rss_entity_extraction', err.message);
     }
   }
 
@@ -557,7 +549,7 @@ export class RSSTracker {
       console.log(`✅ Clustered ${this.stats.stories_clustered} articles`);
 
     } catch (err) {
-      console.error('❌ clusterArticles() failed:', err.message);
+      await this.recordProblem(PIPELINES.CLUSTERING, REASONS.PHASE_FAILED, 'rss_clustering', err.message);
     }
   }
 

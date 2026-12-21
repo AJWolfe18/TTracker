@@ -7,7 +7,7 @@
  *
  *   const spend = new OpenAISpend({ limitUsd: 5 });
  *   const openai = meterOpenAI(new OpenAI(), spend);
- *   await spend.load(supabase);      // what was spent earlier today
+ *   await spend.openDay(supabase);   // what was spent earlier today
  *   if (!spend.atLimit()) await openai.embeddings.create(...);
  *   await spend.save(supabase);
  */
@@ -65,13 +65,18 @@ export class OpenAISpend {
     return [...this.unsaved.values()].reduce((sum, { calls }) => sum + calls, 0);
   }
 
-  /** Reads what was already spent today. Returns an error message, or null. */
-  async load(supabase) {
+  /**
+   * Reads what was already spent today. Makes the day's row first, with the real cap in it: the admin
+   * page shows cap_usd, and increment_budget would create the row with $50.
+   * Returns an error message, or null.
+   */
+  async openDay(supabase) {
     this.startNewDay();
     try {
-      const { data, error } = await supabase.from('budgets').select('spent_usd').eq('day', this.day).maybeSingle();
+      const { data, error } = await supabase.from('budgets')
+        .upsert({ day: this.day, cap_usd: this.limitUsd }, { onConflict: 'day' }).select('spent_usd').single();
       if (error) return error.message;
-      this.savedUsd = Number(data?.spent_usd ?? 0);
+      this.savedUsd = Number(data.spent_usd ?? 0);
       return null;
     } catch (err) {
       return err.message;

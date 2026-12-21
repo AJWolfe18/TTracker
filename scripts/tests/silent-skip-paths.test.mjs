@@ -52,7 +52,7 @@ function createMockSupabase(queryResponses = {}) {
       order() { return chain; },
       limit() { return chain; },
       range() { return chain; },
-      maybeSingle() { return chain.single(); },
+      upsert() { return chain; },
       single() {
         const key = `${table}:single`;
         return Promise.resolve(queryResponses[key] || { data: null, error: null });

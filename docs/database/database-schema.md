@@ -182,7 +182,7 @@ VALUES (
 | Column | Type | Description |
 |--------|------|-------------|
 | day | DATE | Primary key |
-| cap_usd | NUMERIC | Not used. The daily cap is $5, set in `rss-tracker-supabase.js` |
+| cap_usd | NUMERIC | The daily cap the admin page shows. The news job writes $5 (`DAILY_BUDGET_LIMIT`); the column default is still $50 |
 | spent_usd | NUMERIC | Amount spent |
 | openai_calls | INTEGER | API call count |
 

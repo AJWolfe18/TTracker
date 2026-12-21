@@ -42,13 +42,18 @@ export function fakeDb(tables = {}, { rpc = async () => ({ data: null, error: nu
         return { error: null };
       },
       eq: (column, value) => where((row) => row[column] === value),
+      upsert: (row, { onConflict }) => {
+        const existing = rows(table).find((r) => r[onConflict] === row[onConflict]);
+        if (existing) Object.assign(existing, row); else rows(table).push({ ...row });
+        return query.eq(onConflict, row[onConflict]);
+      },
       gte: (column, value) => where((row) => row[column] >= value),
       in: (column, values) => where((row) => values.includes(row[column])),
       is: (column) => where((row) => isNull(row[column])),
       or: (expression) => where(orFilter(expression)),
       order: (by, { ascending = true } = {}) => { sort = { by, ascending }; return query; },
       limit: (n) => { max = n; return query; },
-      maybeSingle: async () => { const { data, error } = run(); return { data: data?.[0] ?? null, error }; },
+      single: async () => { const { data, error } = run(); return { data: data?.[0] ?? null, error }; },
       then: (resolve, reject) => Promise.resolve().then(run).then(resolve, reject),
     };
     return query;

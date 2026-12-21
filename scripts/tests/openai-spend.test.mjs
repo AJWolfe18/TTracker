@@ -58,6 +58,29 @@ await test('a run saves the real cost of embeddings, tags and slugs, even when n
   assert.equal(args.p_calls, 6); // 2 articles: an embedding, entities and a slug each
   near(args.p_cost, 2 * 0.00005 + 4 * 0.00021);
   assert.equal(job.runStatus, 'success');
+  assert.equal(db.tables.budgets[0].cap_usd, 5, 'the admin page shows cap_usd');
+});
+
+await test('opening the day keeps what was already spent', async () => {
+  const db = fakeDb({ budgets: [{ day: today, spent_usd: '1.250000', cap_usd: 50 }] });
+  const job = newsJob(db, fakeOpenAI());
+  await job.loadSpend();
+  assert.equal(job.spend.spentTodayUsd, 1.25);
+  assert.deepEqual(db.tables.budgets, [{ day: today, spent_usd: '1.250000', cap_usd: 5 }]);
+});
+
+await test('a phase that cannot read its articles, or runs out of time, is recorded, not called a success', async () => {
+  const broken = newsJob(fakeDb({}, { fail: { articles: 'statement timeout' } }), fakeOpenAI());
+  await broken.enrichArticles();
+  await broken.extractArticleEntitiesPhase();
+  assert.deepEqual(skips(broken.supabase, 'phase_failed').map((row) => row.pipeline), ['embeddings', 'entity_extraction']);
+  assert.equal(broken.runStatus, 'partial_success');
+
+  const late = newsJob(fakeDb({ articles: [article('a')] }), fakeOpenAI());
+  late.startTime -= 3.9 * 60_000;
+  await late.enrichArticles();
+  await late.extractArticleEntitiesPhase();
+  assert.equal(skips(late.supabase, 'time_limit').length, 2);
 });
 
 await test('at the cap: no OpenAI call at all, and one skip row per phase says why', async () => {
