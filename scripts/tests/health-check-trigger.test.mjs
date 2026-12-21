@@ -149,7 +149,7 @@ for (const status of [400, 401, 403, 404, 422, 500]) {
       const alert = JSON.parse(calls[1].init.body).embeds[0];
       assert.equal(alert.title, 'RSS health check trigger (Netlify) failed');
       assert.match(alert.description, new RegExp(`${status} github_rejected`));
-      assert.match(alert.description, /ingest health check and Stories flag digest did not run/);
+      assert.match(alert.description, /daily ingest health check did not run/);
       assert.match(alert.description, /rss-prod-external-trigger\.md/);
       assert.ok(!calls[1].init.body.includes(TOKEN) && !calls[1].init.body.includes('Bad credentials'));
       assert.ok(!alert.title.startsWith('[TEST]'));
@@ -276,20 +276,18 @@ for (const ctx of [undefined, null, {}, { deploy: null }, { deploy: { context: '
   assert.ok(!/discord|curl/i.test(script), 'the watchdog itself posts nothing');
   // the ping comes from a check that actually got the day's claim; it must not say Netlify never ran,
   // since the backup also wins the day when Netlify's own check failed
-  assert.match(wf, /name: Discord alert \(daily checks ran from the backup run\)\s*\n\s+if: always\(\) && github\.ref == 'refs\/heads\/main' && \(steps\.ingest_health\.outputs\.fallback_ran == 'true' \|\| steps\.stories_review\.outputs\.fallback_ran == 'true'\)/);
+  assert.match(wf, /name: Discord alert \(daily check ran from the backup run\)\s*\n\s+if: always\(\) && github\.ref == 'refs\/heads\/main' && steps\.ingest_health\.outputs\.fallback_ran == 'true'\n/);
   assert.match(wf, /title: "Daily health check ran from the backup run"/);
   assert.match(wf, /never ran, or its check did not finish/);
-  assert.ok(wf.indexOf('- name: Discord alert (daily checks ran from the backup run)') > wf.indexOf('id: stories_review'), 'pinged after both checks');
-  // the job passes the force input on to both daily steps, which time out well inside the 30-minute
+  assert.ok(wf.indexOf('- name: Discord alert (daily check ran from the backup run)') > wf.indexOf('id: ingest_health'), 'pinged after the check');
+  // the job passes the force input on to the daily step, which times out well inside the 30-minute
   // stale-claim takeover
   const jobEnv = wf.slice(wf.indexOf('  health-check:'), wf.indexOf('    steps:'));
   assert.match(jobEnv, /\n    env:\n(\s+#.*\n)*\s+DAILY_CHECK_FORCE: \$\{\{ inputs\.force && '1' \|\| '' \}\}\n/, 'job-level force env');
-  for (const id of ['ingest_health', 'stories_review']) {
-    const start = wf.indexOf(`id: ${id}`);
-    const step = wf.slice(start, wf.indexOf('- name:', start));
-    const minutes = Number(/timeout-minutes: (\d+)/.exec(step)?.[1]);
-    assert.ok(minutes > 0 && minutes < 30, `${id} times out before a claim goes stale (${minutes})`);
-  }
+  const start = wf.indexOf('id: ingest_health');
+  const step = wf.slice(start, wf.indexOf('- name:', start));
+  const minutes = Number(/timeout-minutes: (\d+)/.exec(step)?.[1]);
+  assert.ok(minutes > 0 && minutes < 30, `the check times out before a claim goes stale (${minutes})`);
 }
 
 console.log('health-check-trigger: all tests passed');
