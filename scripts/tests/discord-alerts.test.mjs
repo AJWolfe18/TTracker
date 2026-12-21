@@ -484,6 +484,7 @@ assert.throws(() => buildAlert('nope', [{}]), /unknown domain/);
     'scripts/maintenance/refresh-tracker.js',            // homepage refresh failed / fell behind
     'scripts/monitoring/alert-ingest-health.js',         // RSS ingest health
     'scripts/monitoring/alert-needs-review.js',          // weekly review reminder
+    'scripts/monitoring/alert-openai-credits.js',        // OpenAI is out of credits
     'scripts/monitoring/alert-routine-silence.js',       // routine went silent
     'scripts/scotus/fetch-cases.js',                     // decision landed on a held case
     'docs/features/clustering-judge/prompt-v1.md',       // says the Judge itself never posts

@@ -46,7 +46,10 @@ jobs:
         run: npm ci
 
       - name: Run RSS Tracker (PROD)
+        id: rss
         env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}  # ADO-663: the job posts its own "OpenAI is out of credits" alert
+          ALERT_ENV: prod
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -60,6 +63,7 @@ jobs:
       # ADO-581: sweep new stories into fronts BEFORE the refresh applies the
       # main-line rule (48h lookback, PK-idempotent). Never fails.
       - name: Assign stories to fronts
+        id: fronts
         if: always()
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -70,6 +74,7 @@ jobs:
       # ADO-570: the homepage reads precomputed main_line + tally; refresh after
       # every run (always(): a partial run still changed data). Never fails.
       - name: Refresh Tracker main line + tally
+        id: refresh
         if: always()
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -90,8 +95,9 @@ jobs:
             *.log
           retention-days: 7
 
+      # Not when the only failure is "OpenAI is out of credits" and that alert already went out today (ADO-663)
       - name: Discord alert (on failure)
-        if: failure()
+        if: failure() && !(steps.rss.outputs.out_of_credits_reported == 'true' && steps.fronts.outcome == 'success' && steps.refresh.outcome == 'success')
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |

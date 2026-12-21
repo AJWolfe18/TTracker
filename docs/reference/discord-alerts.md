@@ -12,7 +12,8 @@ workflow failure steps, which `curl` the same webhook from YAML.
 
 | Alert | Sent by | When | Color |
 |---|---|---|---|
-| Pipeline failed | `Discord alert (on failure)` step in every scheduled workflow: RSS Tracker PROD + TEST, Track Pardons, Judge Executor, and (ADO-349, same step copied from Track Pardons) Track Executive Orders, SCOTUS Tracker, Pipeline Skips Cleanup; RSS Health Check alerts when its silence check cannot run | the job fails or is cancelled | red |
+| Pipeline failed | `Discord alert (on failure)` step in every scheduled workflow: RSS Tracker PROD + TEST, Track Pardons, Judge Executor, and (ADO-349, same step copied from Track Pardons) Track Executive Orders, SCOTUS Tracker, Pipeline Skips Cleanup; RSS Health Check alerts when its silence check cannot run | the job fails or is cancelled. The two RSS workflows leave it out when the only failure is OpenAI out of credits and the alert below already went out that day | red |
+| OpenAI is out of credits (ADO-663) | `monitoring/alert-openai-credits.js`, called by the news job (`rss-tracker-supabase.js`) | OpenAI answers that the account has no credits or reached its spending limit, so no new story can appear. Names the fix and the number of waiting articles. The first failed run of a day posts, the rest of that day stays quiet; see rule 5 | red |
 | SCOTUS decision landed on a held case (ADO-603) | `scotus/fetch-cases.js` | a later decision landed on a case that is on admin hold, so the agent will not re-enrich it. (New cases and re-queued cases post nothing since November 29, 2026: they fix themselves; so do new EOs and pardons.) | amber |
 | Waiting for review, weekly (ADO-577) | `monitoring/alert-needs-review.js --domain scotus\|eo\|pardons`, last step of the three fetch workflows | once a week (normally Monday, Central time) while anything is still flagged; see "Review queue rules" below | amber |
 | Stories agent flagged its copy (ADO-602) | `monitoring/alert-needs-review.js --domain stories`, in RSS Pipeline Health Check (main only; the same once-a-day run as ingest health) | a completed Stories log row with `needs_manual_review = true`, created yesterday 06:00 UTC to today 06:00 UTC; see rule 2b | amber |
@@ -34,7 +35,7 @@ September 25, 2026.) `postDiscord` never throws and never changes the caller's e
 Discord outage cannot turn a good ingest red. Each webhook POST is aborted after 10 seconds (Codex,
 October 2, 2026), so a hung Discord connection cannot hold a pipeline step until the job timeout; a
 timeout counts as not delivered. But when an alert that matters is not delivered:
-- One-off problem alerts (homepage refresh, SCOTUS held case, Judge merge failed twice) use
+- One-off problem alerts (homepage refresh, SCOTUS held case, Judge merge failed twice, OpenAI credits) use
   `postDiscordReported`: one stderr line plus a GitHub Actions error annotation
   on the run, so a green run shows it. In Actions a missing `DISCORD_WEBHOOK_URL` counts as not
   delivered. Local runs without the secret stay silent.
@@ -104,6 +105,17 @@ title with `[TEST]` and links the TEST site's admin.
 
 **4. No em or en dashes in alert text.** Reasons copied from agent output are rewritten to hyphens.
 
+**5. A problem that lasts posts once a day.** (ADO-663, December 21, 2026.) The out-of-credits alert claims its
+day in `daily_check_claims` (`openai_out_of_credits`), so an outage gives one alert at the start and one
+reminder a day instead of one every 2 hours.
+- A day runs from 12:00 UTC to 12:00 UTC (6 AM Central in winter), so reminders come in the morning. An outage
+  that starts just before 12:00 UTC posts twice within a few hours: the start, then that day's reminder.
+- An alert Discord did not accept leaves the day open: the next failed run tries again, and the general
+  "Pipeline failed" alert goes out for this run. The run log says so.
+- Only "no credits" counts. A bad key or a missing permission posts the general "Pipeline failed" alert.
+- Known limit: if credits are added and run out again the same day, the second time stays quiet until the next
+  day. The runs still show red on GitHub.
+
 ## Related rules that live elsewhere
 
 - Pardons rows the scraper cannot type (a mixed DOJ section whose warrant cannot be read) are held
@@ -115,6 +127,6 @@ title with `[TEST]` and links the TEST site's admin.
 
 - `scripts/lib/discord.js` (`postDiscord`, `postDiscordReported`)
 - `scripts/monitoring/alert-needs-review.js` (queue rules, `isReminderDay`, the Stories daily digest)
-- Tests: `npm run qa:alerts` (`scripts/tests/discord-alerts.test.mjs`), part of `qa:smoke`
+- Tests: `npm run qa:alerts` (`scripts/tests/discord-alerts.test.mjs`) and `npm run qa:openai-credits`, both part of `qa:smoke`
 
-_Last updated: November 29, 2026_
+_Last updated: December 21, 2026_

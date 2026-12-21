@@ -14,7 +14,7 @@ import { selectFeeds as selectFeedsForRun } from './rss/feed-health.js';
 import { clusterArticle, resetRunState, getRunStats } from './rss/hybrid-clustering.js';
 import { EMBEDDING_MODEL_V1 } from './lib/embedding-config.js';
 import { recordSkip, PIPELINES, REASONS } from './lib/skip-reasons.js';
-import { isFatalOpenAIError } from './lib/openai-errors.js';
+import { isFatalOpenAIError, isOutOfCreditsError } from './lib/openai-errors.js';
 import { OpenAISpend, meterOpenAI } from './lib/openai-spend.js';
 import {
   enrichStory as enrichStoryImpl,
@@ -27,6 +27,7 @@ import {
 import { extractArticleEntities } from './enrichment/extract-article-entities-inline.js';
 import { extractTopicSlug } from './rss/topic-extraction.js';
 import { runStoryMaintenance } from './rss/story-maintenance.js';
+import { alertOutOfCredits } from './monitoring/alert-openai-credits.js';
 
 // =====================================================================
 // Configuration & Constants
@@ -840,6 +841,7 @@ export class RSSTracker {
       this.runStatus = 'failed';
       await this.saveSpend(); // the calls made before the failure still cost money
       await this.finalizeRunStats('failed');
+      if (isOutOfCreditsError(err)) await alertOutOfCredits({ supabase: this.supabase });
       throw err;
     }
   }
