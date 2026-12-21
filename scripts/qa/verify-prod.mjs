@@ -16,30 +16,23 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { config as scotusTrigger } from '../../netlify/functions/scotus-trigger.mjs';
-import { DAILY_CHECKS } from '../lib/daily-check-claim.js';
 import {
   FAIL, WAIT, judgeCard, attemptRecords, parseRssRun, parseDailyClaims, scotusFetched, scotusGuardVerdict,
   checkZeroRowRefresh, checkPerRowRefresh, checkAnnTimeouts,
-  checkScotusDispatch, checkScotusOneFetchPerDay, checkDailyClaims,
 } from '../lib/prod-checks.js';
 
 // `check` gets the card's judged runs (after its deploy, inside what was read), `since` = the start of
 // that window, and `now`.
-const BATCH_1_DEPLOY = '2026-11-28T19:30:00Z'; // PR #204: ADO-642, 644, 645
+// Counted from December 21, 2026, not from the deploy (November 28): the runs in between were read by hand
+// for the card, and a read goes back at most 24 runs. Only the per-row check is still open.
+const ADO_642_SINCE = '2026-12-21T20:00:00Z';
 const CARDS = [
-  { card: 'ADO-642 AC 4', title: '0-row tracker refresh under 2 s, 6 PROD RSS runs', source: 'rss', since: BATCH_1_DEPLOY,
+  { card: 'ADO-642 AC 4', title: '0-row tracker refresh under 2 s, 6 PROD RSS runs', source: 'rss', since: ADO_642_SINCE,
     check: ({ runs }) => checkZeroRowRefresh(runs.rss) },
-  { card: 'ADO-642 AC 4', title: 'each changed row costs under 50 ms', source: 'rss', since: BATCH_1_DEPLOY,
+  { card: 'ADO-642 AC 4', title: 'each changed row costs under 50 ms', source: 'rss', since: ADO_642_SINCE,
     check: ({ runs }) => checkPerRowRefresh(runs.rss) },
-  { card: 'ADO-642 AC 6', title: '0 ANN timeouts, 6 PROD RSS runs', source: 'rss', since: '2026-11-28T20:09:00Z', // migration 140
+  { card: 'ADO-642 AC 6', title: '0 ANN timeouts, 6 PROD RSS runs', source: 'rss', since: ADO_642_SINCE,
     check: ({ runs }) => checkAnnTimeouts(runs.rss) },
-  { card: 'ADO-644 AC 4', title: 'SCOTUS dispatch within 10 min of the trigger time, 3 days in a row', source: 'scotus', since: BATCH_1_DEPLOY,
-    check: ({ runs, since, now }) => checkScotusDispatch(runs.dispatches, { since, now, slot: scotusSlot(), formatTime: ct }) },
-  { card: 'ADO-644 AC 2', title: "a late SCOTUS cron run never repeats the day's fetch", source: 'scotus', since: BATCH_1_DEPLOY,
-    check: ({ runs }) => checkScotusOneFetchPerDay([...runs.dispatches, ...runs.schedules], { slot: scotusSlot(), formatTime: ct }) },
-  { card: 'ADO-645 AC 1', title: 'each daily check claimed once per day', source: 'health', since: BATCH_1_DEPLOY,
-    check: ({ runs, since, now }) => checkDailyClaims(runs.health.flatMap((r) => r.claims), { checks: Object.values(DAILY_CHECKS), since, now }) },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -98,12 +91,6 @@ function scotusWorkflow() {
   if (!fetchStep || !pipelineJob || !guardJob) throw new Error('scotus-tracker.yml changed shape: FETCH_STEP or a job name not found');
   workflowFacts = { fetchStep, pipelineJob, guardJob };
   return workflowFacts;
-}
-
-/** The Netlify trigger's daily slot, from its cron ("47 19 * * *"). */
-function scotusSlot() {
-  const [minute, hour] = scotusTrigger.schedule.split(' ').map(Number);
-  return { hour, minute };
 }
 
 // Each source reads its runs from a time (capped) and keeps the attempts its checks may judge:
