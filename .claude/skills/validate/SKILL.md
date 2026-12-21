@@ -38,7 +38,8 @@ check and the card's move to Testing are steps 5 and 6, after this gate.
 
 ## 3. Stop and ask Josh if
 - you don't know which ADO card this belongs to,
-- the change is larger than expected,
+- the change now needs something the card did not mention: a migration, an edge function deploy, a new paid AI call or
+  scheduled job, a new dependency, or deleting data,
 - a review finding can't be resolved, or
 - it is unclear whether this should go to PROD.
 

@@ -1,6 +1,6 @@
 ---
 name: start-work
-description: Kick off a development session on a task or ADO ticket. Use at session start when the user provides a task prompt — reads memory tiers, reviews the task for gaps, sets up the full workflow TodoList (implementation → `/code-review` → QA → AC verification → ADO update → /end-work), and moves the ADO ticket to Active.
+description: Kick off a development session on a task or ADO ticket. Use at session start when the user provides a task prompt — reads memory tiers, reviews the task for gaps, sets up a todo list that follows CLAUDE.md "For TEST", and moves the ADO ticket to Active.
 ---
 
 # Start Work

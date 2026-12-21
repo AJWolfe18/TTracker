@@ -1,6 +1,6 @@
 ---
 name: ado
-description: Query, create, update, search, or link Azure DevOps (ADO) work items for TTracker. Use whenever the user references an ADO/work-item number, asks to check/create/update/search ADO, or a ticket state change is needed. Reads AND writes go via the REST + jq / JSON Patch shortcuts in the main session, with no subagent. Never call the ADO MCP tools directly for a single item - they return 20-30K token dumps.
+description: Query, create, update, search, or link Azure DevOps (ADO) work items for TTracker. Use when the user asks to check, create, update, search or link an ADO card, or when a card needs a state change. Not for passing mentions of a card number. Reads AND writes go via the REST + jq / JSON Patch shortcuts in the main session, with no subagent. Never call the ADO MCP tools directly for a single item - they return 20-30K token dumps.
 ---
 
 # Azure DevOps Integration Skill
@@ -49,7 +49,7 @@ Automatically use this skill when user wants to **interact** with Azure DevOps (
 
 ```
 Project:      TTracker
-Organization: (inferred from MCP connection)
+Organization: AJWolfe92 (https://dev.azure.com/AJWolfe92)
 ```
 
 ### Work Item Type Mappings
@@ -64,7 +64,7 @@ Organization: (inferred from MCP connection)
 ### State Workflow (IMPORTANT - use correct states!)
 
 ```
-New → Todo → Active → Review → Testing → Ready for Prod → Closed
+New → Todo → Active → Testing → Ready for Prod → Closed
 ```
 
 | State | Meaning | When to Use |
@@ -72,7 +72,6 @@ New → Todo → Active → Review → Testing → Ready for Prod → Closed
 | **New** | Just created, not prioritized | Initial creation |
 | **Todo** | Ready to work on, in backlog | Prioritized but not started |
 | **Active** | Currently being worked on | During development |
-| **Review** | Code complete, awaiting review | PR created, waiting for review |
 | **Testing** | Deployed to TEST, being verified | Code on test branch, validating |
 | **Ready for Prod** | Verified on TEST, awaiting PROD | Ready for cherry-pick to main |
 | **Closed** | Done, deployed to PROD | Fully complete |
