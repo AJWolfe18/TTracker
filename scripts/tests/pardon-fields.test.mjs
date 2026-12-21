@@ -15,12 +15,12 @@ const M148 = migration('148_pardons_data_quality.sql');
 const { fixes: FIXES, companies: COMPANIES } = migration148Lists(M148);
 
 await test('migration 148: every district fix is exactly what the normalizer gives', () => {
-  assert.equal(FIXES.length, 34);
+  assert.equal(FIXES.length, 36);
   for (const [before, after] of FIXES) assert.equal(normalize(before), after, before);
 });
 
 await test('migration 148: every listed company is an organization by name', () => {
-  assert.equal(COMPANIES.length, 9);
+  assert.equal(COMPANIES.length, 10);
   for (const [, name] of COMPANIES) assert.equal(recipientTypeForName(name), 'organization', name);
 });
 

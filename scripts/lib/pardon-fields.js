@@ -66,7 +66,8 @@ const COMPACT = /^([nsewcm])\.?\s?d\.?\s?([a-z.\s]{2,6})$/i;
 
 /** One court, e.g. "Southern Florida" -> "Southern District of Florida". Unknown text comes back trimmed. */
 function normalizeOneDistrict(raw) {
-  const text = raw.replace(/\s+/g, ' ').trim().replace(/[;,]+$/, '').trim();
+  // DOJ sometimes leaves a stray mark at the end ("Middle District of Tennessee _")
+  const text = raw.replace(/\s+/g, ' ').trim().replace(/[\s;,_]+$/, '');
   if (EMPTY.test(text)) return null;
   if (DC_COURT.test(text)) return 'District of Columbia';
   if (DC_SUPERIOR_COURT.test(text)) return 'District of Columbia Superior Court';

@@ -70,7 +70,7 @@ for (const [label, ids] of [['PROD-shaped', [39, 43, 141, 36, 94, 20, 50, 900]],
   await test('applies, and the final check matches the EXPECT line', async () => {
     final = (await db.exec(M148)).at(-1).rows[0];
     assert.deepEqual(Object.keys(final), ['organizations', 'people_with_company_names', 'districts_not_court_names', 'recheck_includes_organizations', 'longest_slug']);
-    assert.equal(final.organizations, 3); // this fixture has 3 of the 9 companies
+    assert.equal(final.organizations, 3); // this fixture has 3 of the 10 companies
     assert.equal(final.people_with_company_names, 1); // the "Not On The List LLC" control row
     assert.equal(final.districts_not_court_names, 0);
     assert.equal(final.recheck_includes_organizations, true);

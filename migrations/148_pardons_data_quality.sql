@@ -2,9 +2,10 @@
 -- Migration 148: pardons data quality (ADO-263)
 -- ============================================================================
 -- WHY: three cosmetic problems in the DOJ data.
---   1. DOJ lists companies in the same table as people, so 9 companies were
+--   1. DOJ lists companies in the same table as people, so 10 companies were
 --      stored as recipient_type 'person' (HDR Global Trading Limited, the BitMEX
---      parent; Ozy Media, Inc.; 7 trucking/diesel companies from July 3, 2026).
+--      parent; Ozy Media, Inc.; 7 trucking/diesel companies from July 3, 2026;
+--      Power Performance Enterprises, Inc from December 2, 2026, PROD only).
 --   2. conviction_district came in several shapes for the same court
 --      ("Southern Florida" and "Southern District of Florida"), and multi-court
 --      rows lost their line breaks ("...Tennessee2. Eastern District...").
@@ -22,13 +23,13 @@
 --      slugs are NOT changed: the site links pardons by id (/pardons/<id>), so
 --      a slug is internal only (admin name sort, the uq_pardons_action index),
 --      and the Jan 6 card keeps its slug.
---   D) The 9 companies become 'organization'. Matched on the DOJ source_key AND
+--   D) The 10 companies become 'organization'. Matched on the DOJ source_key AND
 --      the name, so TEST and PROD (different ids, same DOJ keys) get the same fix.
 --   E) Each old district spelling is replaced with the court's own name. The
---      list is every value on PROD and TEST on November 29, 2026 that needed a
---      fix, with the output of scripts/lib/pardon-fields.js (the scraper uses
+--      list is every value on PROD and TEST on November 29, 2026 (PROD again on
+--      December 21, 2026) that needed a fix, with the output of scripts/lib/pardon-fields.js (the scraper uses
 --      the same code for new rows; a test checks the two agree). "N/A" (Tina
---      Peters, a state case) becomes empty.
+--      Peters, a state case) and "---" (Stephen Michael Ames) become empty.
 --   D and E leave updated_at alone: they are spelling fixes, not record edits,
 --   and updated_at is the date on each pardon's share card.
 --
@@ -41,7 +42,7 @@
 -- Failures tab naming migration 148, so nothing is lost silently).
 -- Safe to run again: every step only touches rows that still need it.
 -- One transaction; if anything errors, run ROLLBACK; alone before retrying.
--- EXPECT (last statement): organizations = 9, people_with_company_names = 0,
+-- EXPECT (last statement): organizations = 10 (TEST 9), people_with_company_names = 0,
 --   districts_not_court_names = 0, recheck_includes_organizations = true,
 --   longest_slug = 145 (the Jan 6 card, unchanged).
 -- ROLLBACK (manual): UPDATE public.pardons SET recipient_type = 'person'
@@ -179,7 +180,8 @@ UPDATE public.pardons p
     ('f0fc3fe02e87eb49', 'Diesel Freak LLC'),
     ('e02325d493132076', 'Griffin Transportation Inc.'),
     ('76f742402c4b1187', 'Custom Auto of Rexburg LLC'),
-    ('a682ceed4ef5bed3', 'GDP Tuning LLC')
+    ('a682ceed4ef5bed3', 'GDP Tuning LLC'),
+    ('a43c747dff2b9a1d', 'Power Performance Enterprises, Inc')
   ) AS company(source_key, recipient_name)
  WHERE p.source_system = 'doj_opa'
    AND p.source_key = company.source_key
@@ -190,6 +192,7 @@ UPDATE public.pardons p
 UPDATE public.pardons p
    SET conviction_district = fix.court_name
   FROM (VALUES
+    ('---',                                                                                   NULL),
     ('1. Middle District of Tennessee2. Eastern District of Michigan',                        '1. Middle District of Tennessee; 2. Eastern District of Michigan'),
     ('1. Middle District of Tennessee2. Eastern District of Michigan3. District of Columbia', '1. Middle District of Tennessee; 2. Eastern District of Michigan; 3. District of Columbia'),
     ('1. Southern District of New York2. District of Minnesota',                              '1. Southern District of New York; 2. District of Minnesota'),
@@ -204,6 +207,7 @@ UPDATE public.pardons p
     ('Hawaii',                                                                                'District of Hawaii'),
     ('Kansas',                                                                                'District of Kansas'),
     ('Maryland',                                                                              'District of Maryland'),
+    ('Middle District of Tennessee _',                                                        'Middle District of Tennessee'),
     ('Middle Tennessee',                                                                      'Middle District of Tennessee'),
     ('N/A',                                                                                   NULL),
     ('New Jersey',                                                                            'District of New Jersey'),

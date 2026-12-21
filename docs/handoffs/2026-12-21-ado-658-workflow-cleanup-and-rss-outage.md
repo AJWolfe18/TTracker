@@ -35,4 +35,13 @@ Source: Josh's Claude Doc "Claude Code workflow review, December 2026".
 ## Next
 1. ADO-660: pardons heading bug (Josh is starting it in its own session).
 2. ADO-659: workflow cleanup part 2, in a fresh session. REVIEW.md only works from `main`.
-3. Still open from November 29: one PROD deploy of ADO-652, 633, 263 and 656, waiting on Josh.
+3. ADO-656: Josh tries "Merge selected" on the PROD Judge tab at phone width. ADO-633: look at the PROD Feeds tab.
+
+## PROD deploy, afternoon (PR #215, 62e336f)
+ADO-652, 633, 263 and 656 are live: migrations 146, 147 and 148, and the edge functions admin-feeds,
+admin-update-pardon, pardons-active and admin-judge-merge. PR #214 (ADO-660) merged first and was folded in.
+- The 148 preflight stopped the deploy once: two pardons added December 2 were not covered (a tenth company, and "---" as
+  a district). Its final check then found "Middle District of Tennessee _". All are fixed on PROD, main and test.
+- Checked afterwards: anon sees 294 published orders, feed rules are closed to anon, Track Pardons is green on the new
+  code (238 parsed, 0 errors), 241 pardons, 10 companies, no duplicate keys.
+- Pardons 240 (Billie Holiday) and 241 (Joe Louis) wait for the pardons agent, then the review queue if flagged.
