@@ -686,7 +686,7 @@ Admin tab ignores all of them (never selects, never writes). Public frontend ren
 ---
 
 ### `daily_check_claims`
-**Purpose:** One row per daily health check per day, so each daily check (ingest health, Stories flag digest) runs once a day whichever run of the RSS Pipeline Health Check starts it: the Netlify daily start, the GitHub fallback, or a manual run (ADO-645)
+**Purpose:** One row per daily health check per day, so each daily check (ingest health; the Stories flag digest until December 21, 2026) runs once a day whichever run of the RSS Pipeline Health Check starts it: the Netlify daily start, the GitHub fallback, or a manual run (ADO-645)
 **Migration:** `139_daily_check_claims.sql`
 
 | Column | Type | Description |
