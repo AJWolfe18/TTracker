@@ -29,38 +29,27 @@ Rules for what lives where: `docs/memory-policy.md`.
 Use this context to understand the current state before reviewing the task.
 
 ### 2. Review the Task
-Read and analyze the provided prompt:
+The task:
 
 ```
 $ARGUMENTS
 ```
 
-- Identify referenced files/components
-- Check for clarity and completeness
-- Flag any ambiguities or missing info
+Before starting, make sure the task is clear, fits one session, and matches the project's patterns
+(`docs/code-patterns.md`). Read the files and components it names. If something is unclear and the answer would change
+what gets built, ask Josh with AskUserQuestion and wait for the answer. Otherwise state the assumption and continue.
 
-### 3. Expert Review
-As a senior dev and QA reviewer:
-- Verify alignment with project patterns (check `/docs/code-patterns.md`)
-- Check for potential issues or anti-patterns
-- Ensure scope is clear and achievable in one session
-
-### 4. If Issues Found
-- List concerns clearly
-- Ask clarifying questions via AskUserQuestion
-- Wait for resolution before proceeding
-
-### 5. If No Issues - Set Up the Todo List
+### 3. Set Up the Todo List
 - One todo per implementation task from the prompt
 - One todo for each of steps 1 to 6 of `CLAUDE.md`, "For TEST", in that order, with the skip rule and Codex round limits
   written there. The card leaves Active only at step 6, after every acceptance criterion is checked as MET against the
   actual code or output. An unmet one is fixed or written on the card, and the card stays where it is.
 - A last todo for `/end-work`, which runs whichever of those steps are still open, then saves memory and the handoff
 
-### 6. Update ADO
+### 4. Update ADO
 Use the `ado` skill to move the relevant ticket to Active state.
 
-### 7. Begin Development
+### 5. Begin Development
 Start executing the todolist items sequentially.
 
 ---

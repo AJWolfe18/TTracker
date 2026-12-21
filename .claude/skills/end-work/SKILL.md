@@ -26,7 +26,7 @@ advance a card with an unmet criterion: close the gap, or write it on the card a
 ## 5. Update ADO
 - Move the card to the right state and add a comment if there is something to know.
 - A problem this session noticed but did not fix needs a card, or a comment on the card that already owns it. A finding
-  that lives only in a handoff gets lost (ADO-597 sat three months that way). Search the open cards first, list the
+  that lives only in a handoff gets lost. Search the open cards first, list the
   proposed cards for Josh, and create them once he agrees.
 
 ## 6. Update memory

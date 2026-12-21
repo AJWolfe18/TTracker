@@ -5,31 +5,10 @@ description: Query, create, update, search, or link Azure DevOps (ADO) work item
 
 # Azure DevOps Integration Skill
 
-## Description
-
-Automatically use this skill when user wants to **interact** with Azure DevOps (ADO).
-
-**Trigger when user says things like:**
-- "Check ADO item 123" or "look at work item 123"
-- "Create a work item for [description]"
-- "Create a story in ADO for [feature]"
-- "Create a bug in ADO for [issue]"
-- "What's the status of ADO 123?"
-- "Update the ADO item to Active"
-- "Search ADO for [query]"
-- "Export ADO backlog"
-- "How many items in ADO?"
-
 **Do NOT trigger when:**
 - User just references an ADO item in passing without asking to query it
 - Discussing ADO workflow concepts without needing actual queries
 - JIRA is retired — this project migrated to ADO (old tickets live on as `jira:TTRC-XXX` tags)
-
-**Key patterns:**
-- "ADO [number]" or "work item [number]" → Query that ADO work item
-- "create in ADO" or "add to ADO" → Create new work item
-- "search ADO" → Search work items
-- "export ADO" → Export backlog to file
 
 ---
 
@@ -45,23 +24,23 @@ Automatically use this skill when user wants to **interact** with Azure DevOps (
 
 ---
 
-## ADO Instance Details (HARDCODED - use these directly)
+## ADO Instance Details
 
 ```
 Project:      TTracker
 Organization: AJWolfe92 (https://dev.azure.com/AJWolfe92)
 ```
 
-### Work Item Type Mappings
+### Work Item Types
 
-| JIRA Type | ADO Type | When to Use |
-|-----------|----------|-------------|
-| **Epic** | `Epic` | Grouping stories |
-| **Story** | `User Story` | DEFAULT - all dev work |
-| **Bug** | `Bug` | Something is broken |
-| **Task** | `Task` | Sub-work items (rare) |
+| ADO Type | When to Use |
+|----------|-------------|
+| `Epic` | Grouping stories |
+| `User Story` | DEFAULT - all dev work |
+| `Bug` | Something is broken |
+| `Task` | Sub-work items (rare) |
 
-### State Workflow (IMPORTANT - use correct states!)
+### State Workflow
 
 ```
 New → Todo → Active → Testing → Ready for Prod → Closed
@@ -79,7 +58,7 @@ New → Todo → Active → Testing → Ready for Prod → Closed
 
 **NOTE:** We don't use "Resolved" for User Stories - go straight to "Closed" after PROD deploy.
 
-**⚠️ Bug work items use a DIFFERENT state model:** New / Active / Resolved / Closed only — the API
+**Bug work items use a different state model:** New / Active / Resolved / Closed only — the API
 rejects "Testing"/"Ready for Prod" on Bugs (verified 2026-08-05, ADO-540). Use **Resolved** for
 "fix deployed, awaiting verification", then Closed.
 
@@ -105,13 +84,10 @@ tokens for a full card):
 ```bash
 ADO_ORG="https://dev.azure.com/AJWolfe92"
 
-# Do NOT hardcode which file holds "the" PAT. Verified 2026-07-25: the token in
-# the TTracker entry of ~/.claude.json is DEAD (ADO answers 203) while the one in
-# global settings.json is live (200). Which is current changes whenever a token is
-# regenerated, so collect every candidate and use the first that authenticates.
-# A dead PAT does NOT return 401 — ADO returns 203 and a sign-in page, so an
+# More than one file can hold a PAT, and which one is current changes whenever a token is
+# regenerated, so try every candidate and use the first that authenticates.
+# A dead PAT does NOT return 401 - ADO returns 203 and a sign-in page, so an
 # untested token fails silently and looks like "work item not found".
-# $HOME (not /c/Users/Josh) so this survives a different machine or username.
 ado_pat() {
   local t
   for t in \
@@ -190,7 +166,7 @@ Write gotchas:
 
 ---
 
-## Work Item Type Rules (STRICT)
+## Work Item Type Rules
 
 When creating work items:
 
