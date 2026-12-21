@@ -422,10 +422,9 @@ assert.throws(() => buildAlert('nope', [{}]), /unknown domain/);
     : new Response('[]', { status: 200, headers: { 'Content-Range': '0-499/612' } }));
   await assert.rejects(runNeedsReviewAlert({ env: { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch' }, argv: ['--domain', 'stories'], fetchImpl: capped, supabase, log: () => {}, now: DAILY }), /query cap/);
 
-  // wired into the once-a-day RSS health check on main (reads PROD), with a follow-up so a dead digest is never silent
+  // Josh turned the digest off (November 29, 2026): the script is kept, but no workflow runs it
   const wf = readFileSync(fileURLToPath(new URL('../../.github/workflows/rss-health-check.yml', import.meta.url)), 'utf8');
-  assert.match(wf, /id: stories_review[\s\S]*node scripts\/monitoring\/alert-needs-review\.js --domain stories/);
-  assert.match(wf, /steps\.stories_review\.outcome == 'failure'/);
+  assert.doesNotMatch(wf, /--domain stories|stories_review/);
   // ADO-639: the daily run is a workflow_dispatch run, so the workflow must keep accepting one
   assert.match(wf, /^on:[\s\S]*^\s+workflow_dispatch:/m);
 }
@@ -484,6 +483,7 @@ assert.throws(() => buildAlert('nope', [{}]), /unknown domain/);
     'scripts/maintenance/refresh-tracker.js',            // homepage refresh failed / fell behind
     'scripts/monitoring/alert-ingest-health.js',         // RSS ingest health
     'scripts/monitoring/alert-needs-review.js',          // weekly review reminder
+    'scripts/monitoring/alert-openai-credits.js',        // OpenAI is out of credits
     'scripts/monitoring/alert-routine-silence.js',       // routine went silent
     'scripts/scotus/fetch-cases.js',                     // decision landed on a held case
     'docs/features/clustering-judge/prompt-v1.md',       // says the Judge itself never posts
