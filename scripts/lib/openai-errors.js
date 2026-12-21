@@ -3,18 +3,17 @@
  * Used by rss-tracker, entity extraction, topic extraction, and backfill scripts.
  */
 
+/** No credits left, or the account's spending limit is reached: only a top-up (or a higher limit) fixes it. */
+export function isOutOfCreditsError(error) {
+  if (error?.status === 402) return true;
+  if (error?.code === 'insufficient_quota' || error?.type === 'insufficient_quota') return true;
+  const message = (error?.message || '').toLowerCase();
+  return message.includes('exceeded your current quota') || message.includes('insufficient_quota');
+}
+
+/** Every later call would fail too: no credits, a bad key or a missing permission. */
 export function isFatalOpenAIError(error) {
-  const status = error?.status;
-  const type = error?.type || '';
-
-  if (status === 401 || status === 402 || status === 403) return true;
-
-  if (['authentication_error', 'permission_error', 'insufficient_quota',
-       'organization_invalid'].includes(type)) return true;
-
-  const msg = (error?.message || '').toLowerCase();
-  if (msg.includes('exceeded your current quota') ||
-      msg.includes('insufficient_quota')) return true;
-
-  return false;
+  if (isOutOfCreditsError(error)) return true;
+  if (error?.status === 401 || error?.status === 403) return true;
+  return ['authentication_error', 'permission_error', 'organization_invalid'].includes(error?.type);
 }

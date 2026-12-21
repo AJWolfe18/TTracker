@@ -52,6 +52,7 @@ function createMockSupabase(queryResponses = {}) {
       order() { return chain; },
       limit() { return chain; },
       range() { return chain; },
+      upsert() { return chain; },
       single() {
         const key = `${table}:single`;
         return Promise.resolve(queryResponses[key] || { data: null, error: null });
@@ -202,10 +203,12 @@ test('HIGH path: rss_fetch + freshness_filter — processArticleItemAtomic write
 test('HIGH path: entity_extraction + budget_exceeded — RSSTracker writes skip when spent >= limit', async () => {
   const tracker = new RSSTracker();
   const mockSb = createMockSupabase({
-    'budgets:single': { data: { spent_usd: 999 }, error: null }
+    'budgets:single': { data: { spent_usd: 999 }, error: null },
+    'articles:fetch': { data: [{ id: 'art-1', title: 'T', content: 'C' }], error: null }
   });
   tracker.supabase = mockSb;
 
+  await tracker.loadSpend();
   await tracker.extractArticleEntitiesPhase();
 
   const skip = mockSb._inserts.find(i => i.table === 'pipeline_skips');

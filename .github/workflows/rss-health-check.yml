@@ -5,14 +5,14 @@ on:
   schedule:
     - cron: '41 */6 * * *'  # Every 6 hours (off-peak minute)
   # ADO-639: the Netlify scheduled function netlify/functions/health-check-trigger.mjs dispatches this
-  # workflow on main once a day at 13:23 UTC. That run (or a manual one) does the two daily checks below;
-  # scheduled runs only offer to do them after 14:00 UTC as a backup (the "Daily run watchdog" step). Each daily check runs once per day whichever run starts it: it claims the
+  # workflow on main once a day at 13:23 UTC. That run (or a manual one) does the daily check below;
+  # scheduled runs only offer to do it after 14:00 UTC as a backup (the "Daily run watchdog" step). It runs once per day whichever run starts it: it claims the
   # day in the database first (daily_check_claims, migration 139, ADO-645).
   workflow_dispatch:
     inputs:
       # Netlify sends no inputs, so its run is false and obeys the daily claim.
       force:
-        description: 'Run the daily checks again even if they already ran today (posts the digest again)'
+        description: 'Run the daily check again even if it already ran today'
         type: boolean
         default: false
 
@@ -22,7 +22,7 @@ jobs:
     permissions:
       contents: read
     env:
-      # Read only by the two daily checks below (ADO-645): the force input, "check again today"
+      # Read only by the daily check below (ADO-645): the force input, "check again today"
       DAILY_CHECK_FORCE: ${{ inputs.force && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
@@ -60,11 +60,11 @@ jobs:
         run: node scripts/monitoring/alert-routine-silence.js
 
       # ADO-639 review + ADO-645: backup for the Netlify daily start. Every scheduled run at or after
-      # 14:00 UTC (GitHub has been starting this workflow around 20:00 UTC) offers to do the two daily
-      # checks (DAILY_CHECK_FALLBACK=1), and the daily claim decides. If today's checks are done or in
-      # progress, they skip. If no run did them, or the run that tried failed or died (claim failed, or
-      # stuck at running for 30 minutes), this run does them. A run's conclusion cannot tell those apart:
-      # the daily steps are continue-on-error, so a run whose check failed still ends in success.
+      # 14:00 UTC (GitHub has been starting this workflow around 20:00 UTC) offers to do the daily
+      # check (DAILY_CHECK_FALLBACK=1), and the daily claim decides. If today's check is done or in
+      # progress, it skips. If no run did it, or the run that tried failed or died (claim failed, or
+      # stuck at running for 30 minutes), this run does it. A run's conclusion cannot tell those apart:
+      # the daily step is continue-on-error, so a run whose check failed still ends in success.
       # Needs migration 139 on PROD (see its APPLY note).
       - name: Daily run watchdog (PROD, main, scheduled runs only)
         if: always() && github.ref == 'refs/heads/main' && github.event_name == 'schedule'
@@ -75,15 +75,16 @@ jobs:
             exit 0
           fi
           echo "DAILY_CHECK_FALLBACK=1" >> "$GITHUB_ENV"
-          echo "After 14:00 UTC: this run does the daily checks unless another run already did them today (the daily claim decides)."
+          echo "After 14:00 UTC: this run does the daily check unless another run already did it today (the daily claim decides)."
 
       # ADO-597: daily ingest health (PROD, main only). Alerts when no article stored its text in 24h,
       # when articles land with empty excerpts, or when an active feed has been silent for 7 days.
       # The script itself only checks on a workflow_dispatch run (the Netlify daily start at 13:23 UTC, or a
       # manual run) or on the watchdog's offer, and only the run that claims the day checks: once a day. Same continue-on-error + follow-up
       # Discord pattern as the routine silence check.
-      # ADO-645: both daily steps claim the day first (scripts/lib/daily-check-claim.js); a claim stuck
-      # at "running" is taken over after 30 minutes, so each step must time out well before that.
+      # ADO-645: the step claims the day first (scripts/lib/daily-check-claim.js); a claim stuck
+      # at "running" is taken over after 30 minutes, so it must time out well before that.
+      # The Stories flag digest (ADO-602) also ran here until December 21, 2026. Josh turned it off; the script is kept.
       - name: Ingest health check (PROD, main only)
         id: ingest_health
         if: always() && github.ref == 'refs/heads/main'
@@ -96,31 +97,16 @@ jobs:
           FEED_SILENT_DAYS: ${{ vars.FEED_SILENT_DAYS }}
         run: node scripts/monitoring/alert-ingest-health.js
 
-      # ADO-602: the Stories agent's own needs_manual_review flags (stories_enrichment_log), PROD, main only.
-      # Daily digest of the stories created yesterday 06:00 UTC to today 06:00 UTC, checked on the same
-      # once-a-day run as the ingest health check (same gate, its own claim). The script posts its own "could not run" message; a failed
-      # step (crash, npm ci failed, or an alert Discord did not accept) is reported by the follow-up step.
-      - name: Stories flagged enrichments (PROD, main only)
-        id: stories_review
-        if: always() && github.ref == 'refs/heads/main'
-        continue-on-error: true
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: node scripts/monitoring/alert-needs-review.js --domain stories
-        timeout-minutes: 2
-
       # ADO-645: a daily check that ran on the watchdog's offer (above) and got the day's claim did work
       # the Netlify run should have done (it never started, or its check did not finish), and says so in
       # its step output. Normally one ping per day: a later run finds the claim taken and stays quiet (a second backup
       # run pings again only if it takes over a claim the first backup run failed).
-      - name: Discord alert (daily checks ran from the backup run)
-        if: always() && github.ref == 'refs/heads/main' && (steps.ingest_health.outputs.fallback_ran == 'true' || steps.stories_review.outputs.fallback_ran == 'true')
+      - name: Discord alert (daily check ran from the backup run)
+        if: always() && github.ref == 'refs/heads/main' && steps.ingest_health.outputs.fallback_ran == 'true'
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
-          echo "::warning::No Netlify-started run had finished the daily checks: this scheduled run did them instead"
+          echo "::warning::No Netlify-started run had finished the daily check: this scheduled run did it instead"
           if [ -z "$DISCORD_WEBHOOK_URL" ]; then
             echo "::error::DISCORD_WEBHOOK_URL secret not set - the backup run was not reported"
             exit 0
@@ -130,7 +116,7 @@ jobs:
             --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             '{embeds: [{
                title: "Daily health check ran from the backup run",
-               description: "GitHub'"'"'s scheduled backup run did the ingest health check and Stories flag digest today: the Netlify start (due 13:23 UTC) never ran, or its check did not finish. Check the health-check-trigger function in Netlify and the log of today'"'"'s workflow_dispatch run, if there is one: docs/guides/rss-prod-external-trigger.md.",
+               description: "GitHub'"'"'s scheduled backup run did the ingest health check today: the Netlify start (due 13:23 UTC) never ran, or its check did not finish. Check the health-check-trigger function in Netlify and the log of today'"'"'s workflow_dispatch run, if there is one: docs/guides/rss-prod-external-trigger.md.",
                color: 16098851,
                fields: [{name: "Run", value: "[View Logs](\($link))", inline: true}],
                timestamp: $now
@@ -151,23 +137,6 @@ jobs:
           fi
           if ! curl -f -H "Content-Type: application/json" \
             -d "{\"embeds\":[{\"title\":\"Ingest health check could not run\",\"description\":\"RSS ingest (stored text, empty excerpts, silent feeds) is not being monitored until this is fixed.\",\"color\":15158332,\"fields\":[{\"name\":\"Run\",\"value\":\"[View Logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})\",\"inline\":true}],\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]}" \
-            "$DISCORD_WEBHOOK_URL"; then
-            echo "::error::Discord webhook failed - this failure could not be sent to Discord"
-            exit 1
-          fi
-
-      - name: Discord alert (Stories flag digest could not run)
-        if: always() && github.ref == 'refs/heads/main' && steps.stories_review.outcome == 'failure'
-        env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: |
-          echo "::error::Stories flag digest could not run - Stories agent review flags are NOT being reported"
-          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
-            echo "::error::DISCORD_WEBHOOK_URL secret not set - this failure could not be sent to Discord"
-            exit 1
-          fi
-          if ! curl -f -H "Content-Type: application/json" \
-            -d "{\"embeds\":[{\"title\":\"Stories flag digest could not run\",\"description\":\"Stories the agent flagged for review (needs_manual_review) are not being reported until this is fixed.\",\"color\":15158332,\"fields\":[{\"name\":\"Run\",\"value\":\"[View Logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})\",\"inline\":true}],\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]}" \
             "$DISCORD_WEBHOOK_URL"; then
             echo "::error::Discord webhook failed - this failure could not be sent to Discord"
             exit 1
