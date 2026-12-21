@@ -114,17 +114,16 @@ await test('the next day posts one reminder, even when the articles cannot be co
   assert.equal(await alertOutOfCredits(options), true);
   assert.equal(sent.length, 1);
   assert.match(sent[0].description, /the number could not be read/);
-  assert.match(sent[0].description, /Before you add credits/);
+  assert.match(sent[0].description, /Nothing else is needed/);
 });
 
-await test('a backlog bigger than one run can tag: the alert says to tag it before topping up', async () => {
+await test('a big backlog needs nothing extra either: untagged articles wait before they are grouped (ADO-664)', async () => {
   const sent = [];
   const articles = Array.from({ length: 51 }, (_, i) => ({ id: `a${i}`, created_at: new Date().toISOString() }));
   const twoDaysOn = Date.now() + 48 * 60 * 60 * 1000;
   await alertOutOfCredits({ supabase: fakeDb({ articles }, { rpc: claims }), now: twoDaysOn, env: { GITHUB_RUN_ID: 'backlog' }, log: () => {}, post: async (embed) => { sent.push(embed); return true; } });
   assert.match(sent[0].description, /51 articles are saved and waiting/);
-  assert.match(sent[0].description, /Before you add credits/);
-  assert.doesNotMatch(sent[0].description, /Nothing else is needed/);
+  assert.match(sent[0].description, /Nothing else is needed/);
 });
 
 await test('workflows: the general alert is silenced only by a delivered credits alert with nothing else broken', () => {
