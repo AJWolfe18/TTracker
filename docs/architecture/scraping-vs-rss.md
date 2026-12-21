@@ -65,7 +65,7 @@ Every 15 minutes (Developer plan):
 
 ### Option 1: Build Our Own Scraper (DIY RSS.app)
 
-**Created:** `scripts/scrapers/ap-news-scraper.js` (template)
+**Created:** `scripts/scrapers/ap-news-scraper.js` (template) (removed December 21, 2026, never finished)
 
 **Steps to Implement:**
 
@@ -361,7 +361,7 @@ Do you have $20/month budget?
 ---
 
 **References:**
-- AP News Scraper Template: `scripts/scrapers/ap-news-scraper.js`
+- AP News Scraper Template: `scripts/scrapers/ap-news-scraper.js` (removed December 21, 2026, never finished)
 - RSS.app Pricing: https://rss.app/pricing
 - OpenRSS: https://openrss.org
 - Apify AP Scraper: https://apify.com/theo/ap-news-scraper

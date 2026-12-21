@@ -106,7 +106,7 @@ gh workflow run "RSS Tracker - TEST" --ref test
 # Run QA tests
 npm run qa:smoke
 npm run qa:boundaries
-npm run qa:integration
+npm run qa:smoke:db   # writes to the TEST database
 ```
 
 ### Database

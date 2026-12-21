@@ -1,0 +1,280 @@
+{
+  "scripts/analyze-cluster-scores.mjs": {
+    "no-empty": {
+      "count": 1
+    },
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "scripts/analyze-clustering-run.mjs": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "scripts/apply-057-migration.js": {
+    "no-unused-vars": {
+      "count": 3
+    }
+  },
+  "scripts/apply-058-migration.js": {
+    "no-unused-vars": {
+      "count": 3
+    }
+  },
+  "scripts/apply-066-migration.js": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "scripts/apply-migration-022.js": {
+    "no-unused-vars": {
+      "count": 2
+    }
+  },
+  "scripts/apply-migration-045.js": {
+    "no-unused-vars": {
+      "count": 2
+    }
+  },
+  "scripts/batch/daily-tracker-batched-example.js": {
+    "no-unused-vars": {
+      "count": 2
+    },
+    "no-useless-assignment": {
+      "count": 1
+    }
+  },
+  "scripts/clustering/execute-judge-verdicts.js": {
+    "no-useless-assignment": {
+      "count": 1
+    }
+  },
+  "scripts/clustering/judge-publish.js": {
+    "no-implicit-coercion": {
+      "count": 1
+    }
+  },
+  "scripts/enrichment/enrich-stories-inline.js": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "preserve-caught-error": {
+      "count": 1
+    }
+  },
+  "scripts/enrichment/scraper.js": {
+    "no-useless-assignment": {
+      "count": 1
+    },
+    "preserve-caught-error": {
+      "count": 1
+    }
+  },
+  "scripts/executive-orders-tracker-supabase.js": {
+    "no-prototype-builtins": {
+      "count": 1
+    },
+    "no-restricted-syntax": {
+      "count": 4
+    },
+    "no-unused-vars": {
+      "count": 2
+    }
+  },
+  "scripts/export-clustering-golden-set.mjs": {
+    "no-empty": {
+      "count": 1
+    }
+  },
+  "scripts/export-clustering-review.mjs": {
+    "no-empty": {
+      "count": 1
+    }
+  },
+  "scripts/lib/extraction-utils.js": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "scripts/lib/openai-client.js": {
+    "preserve-caught-error": {
+      "count": 2
+    }
+  },
+  "scripts/manual-article-processor.js": {
+    "no-undef": {
+      "count": 4
+    },
+    "no-unused-vars": {
+      "count": 6
+    },
+    "no-useless-assignment": {
+      "count": 1
+    }
+  },
+  "scripts/migrate-categories-to-consolidated.js": {
+    "no-dupe-keys": {
+      "count": 3
+    }
+  },
+  "scripts/monitoring/analyze-scraper-logs.js": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "no-useless-escape": {
+      "count": 1
+    }
+  },
+  "scripts/perf/phone-load.mjs": {
+    "no-undef": {
+      "count": 2
+    }
+  },
+  "scripts/qa/verify-prod.mjs": {
+    "no-regex-spaces": {
+      "count": 2
+    }
+  },
+  "scripts/recluster-all.mjs": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "scripts/recluster-fresh-simulation.mjs": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "scripts/recluster-shadow-batch.mjs": {
+    "no-unused-vars": {
+      "count": 2
+    }
+  },
+  "scripts/rss-tracker-supabase.js": {
+    "no-unused-vars": {
+      "count": 5
+    }
+  },
+  "scripts/rss/clustering.js": {
+    "no-useless-assignment": {
+      "count": 3
+    }
+  },
+  "scripts/rss/fetch_feed.js": {
+    "no-unused-vars": {
+      "count": 2
+    }
+  },
+  "scripts/rss/hybrid-clustering.js": {
+    "no-unused-vars": {
+      "count": 3
+    }
+  },
+  "scripts/scotus/fetch-cases.js": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "scripts/scotus/scotusblog-scraper.js": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "scripts/seed-feeds-ci.js": {
+    "no-unused-vars": {
+      "count": 2
+    }
+  },
+  "scripts/shadow-policy-report.mjs": {
+    "no-unused-vars": {
+      "count": 2
+    }
+  },
+  "scripts/shared/banned-openings.js": {
+    "preserve-caught-error": {
+      "count": 1
+    }
+  },
+  "scripts/shared/profanity-rules.js": {
+    "preserve-caught-error": {
+      "count": 1
+    }
+  },
+  "scripts/shared/severity-config.js": {
+    "preserve-caught-error": {
+      "count": 1
+    }
+  },
+  "scripts/test-scraper-feed-validation.js": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "scripts/test-spicy-complete.js": {
+    "no-unused-vars": {
+      "count": 2
+    }
+  },
+  "scripts/test-spicy-prompts.js": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "scripts/test/test-rss-fetch.js": {
+    "no-restricted-syntax": {
+      "count": 3
+    }
+  },
+  "scripts/tests/admin-eo-contracts.test.mjs": {
+    "no-empty": {
+      "count": 1
+    },
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "scripts/tests/admin-fronts-sql-pglite.test.mjs": {
+    "no-useless-assignment": {
+      "count": 1
+    }
+  },
+  "scripts/tests/clustering-boundaries.mjs": {
+    "no-unused-vars": {
+      "count": 3
+    }
+  },
+  "scripts/tests/doj-pardons-parser.test.mjs": {
+    "no-irregular-whitespace": {
+      "count": 2
+    }
+  },
+  "scripts/tests/health-check-trigger.test.mjs": {
+    "no-regex-spaces": {
+      "count": 1
+    }
+  },
+  "scripts/tests/main-line-v2-sql-pglite.test.mjs": {
+    "no-implicit-coercion": {
+      "count": 1
+    }
+  },
+  "scripts/tests/tracker-main-line-table-pglite.test.mjs": {
+    "no-implicit-coercion": {
+      "count": 1
+    },
+    "no-unsafe-optional-chaining": {
+      "count": 1
+    }
+  },
+  "scripts/utils/network.js": {
+    "preserve-caught-error": {
+      "count": 2
+    }
+  },
+  "scripts/utils/security.js": {
+    "preserve-caught-error": {
+      "count": 1
+    }
+  }
+}

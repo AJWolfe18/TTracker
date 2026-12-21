@@ -1,0 +1,17 @@
+# Weekly updates, one PR for npm and one for GitHub Actions, against test (ADO-612). Major versions are done by hand.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: test
+    schedule: { interval: weekly }
+    groups:
+      minor-and-patch: { update-types: [minor, patch] }
+    ignore:
+      - { dependency-name: '*', update-types: ['version-update:semver-major'] }
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: test
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ['*'] }

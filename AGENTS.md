@@ -28,7 +28,7 @@ This file configures OpenAI Codex code review for TrumpyTracker. Codex runs loca
 
 ### P2 (Nice to Have)
 - Code style inconsistencies
-- Missing comments on complex logic
+- Comments that say what the code does instead of why
 - Opportunities for refactoring
 - Performance optimizations
 

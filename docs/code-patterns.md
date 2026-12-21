@@ -340,7 +340,7 @@ async function getStory(id: string): Promise<Story | null> {
 index.html                  # Vite entry for the React app (src/)
 
 public/
-├── admin.html              # Admin panel (standalone vanilla JS)
+├── admin.html              # Admin panel (standalone page, React without a build step)
 ├── shared.js               # Legacy helpers (no page loads it; kept for its test)
 └── supabase-browser-config.js  # Supabase client config (admin.html)
 

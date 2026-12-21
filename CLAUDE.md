@@ -46,9 +46,9 @@ across phases. A bug with a known cause or a 1-2 file change needs no plan. One 
 The order and the round limits are defined here only; skills and guides point to this section. Nothing shared is touched
 until step 5, because TEST's site, database and functions are shared.
 
-1. Change the code and run the tests: the relevant `qa:*` suite, then `npm run qa:smoke`. Try 2-3 edge cases. One
-   exception to "nothing shared": `qa:integration` and `qa:concurrency` (both in smoke) write test rows to the TEST
-   database, so they fail while it is paused. If the change alters what they call, run them after step 5 instead.
+1. Change the code and run the tests: the relevant `qa:*` suite, then `npm run qa:smoke` and `npm run lint`. Try 2-3
+   edge cases. `npm run qa:smoke:db` writes test rows to the shared TEST database, so run it after step 5, and only when
+   the change alters what it calls. It fails while TEST is paused.
 2. Run `/simplify` (Josh wants human-readable code), then re-run the tests.
 3. Run `/code-review medium` or higher. Fix the real findings and tell Josh the level you ran.
 4. Run local Codex yourself: write a brief that opens with "run git status first and stop if you cannot see the working
@@ -101,6 +101,9 @@ New reader-facing features ship with their flag OFF in `public/shared/flags-prod
 - **Migrations** use `IF NOT EXISTS` and state `ON DELETE` behavior. **SQL** is parameterized.
 - **Edge functions** return CORS headers. **Async code** handles its errors.
 - **No `console.log`** in committed code; scripts use `process.stdout.write`.
+- **Comments** say why, not what. No planning notes, no commented-out code. Ticket numbers go in commits, and in a comment
+  only when the reader needs the history.
+- **Small files and functions.** Split a big file when you are changing it anyway, never as a project of its own.
 - Read existing files before creating new ones, and prefer editing.
 - Never ignore a red CI badge. "Lint PROD References" fails when a script hardcodes the PROD ref: remove it, or add a
   legitimate file to the allowlist in `.github/workflows/lint-prod-refs.yml`.
@@ -117,7 +120,8 @@ New reader-facing features ship with their flag OFF in `public/shared/flags-prod
 ## Commands
 
 ```bash
-npm run qa:smoke                                    # smoke suite; other qa:* scripts are in package.json
+npm run qa:smoke                                    # smoke suite, no database; other qa:* scripts are in package.json
+npm run lint                                        # ESLint + type check; CI runs both and qa:smoke
 npm run codex:review -- <brief.md>                  # local Codex review
 gh workflow run "RSS Tracker - TEST" --ref test     # run the TEST news job (PROD runs every 2 hours)
 ```

@@ -6,11 +6,9 @@ Thank you for your interest in contributing to TrumpyTracker! This project aims 
 - [Code of Conduct](#code-of-conduct)
 - [How to Contribute](#how-to-contribute)
 - [Development Setup](#development-setup)
-- [Development Workflow](#development-workflow)
-- [Coding Standards](#coding-standards)
-- [Testing Requirements](#testing-requirements)
-- [Pull Request Process](#pull-request-process)
+- [Making a Change](#making-a-change)
 - [Reporting Issues](#reporting-issues)
+- [License](#license)
 
 ## Code of Conduct
 
@@ -81,295 +79,42 @@ We are committed to providing a welcoming and harassment-free experience for eve
 
 ## Development Setup
 
-### Prerequisites
+You need Node.js 22 and Git.
 
-```bash
-# Required software
-Node.js 16+
-Git
-npm or yarn
-```
-
-### Local Setup
-
-1. **Fork the repository**
-```bash
-# Click "Fork" on GitHub
-```
-
-2. **Clone your fork**
 ```bash
 git clone https://github.com/YOUR_USERNAME/TTracker.git
 cd TTracker
+npm ci
+npm run dev        # the site, with hot reload
 ```
 
-3. **Add upstream remote**
-```bash
-git remote add upstream https://github.com/AJWolfe18/TTracker.git
-```
+The site is React and TypeScript with plain CSS, built with Vite (`src/`). The data jobs are plain Node.js (`scripts/`) on
+Supabase, started by GitHub Actions. `public/admin.html` is a separate page with no build step. The system map is in
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
-4. **Install dependencies**
-```bash
-npm install
-```
+The tests below need no keys. The data jobs do: ask in an issue before working on one.
 
-5. **Set up environment variables**
-```bash
-# Create .env file
-cp .env.example .env
-# Add your API keys
-```
+## Making a Change
 
-6. **Start local server**
-```bash
-npm run server
-# Visit http://localhost:8080
-```
-
-## Development Workflow
-
-### Branch Strategy
+1. Branch from `test`, never from `main`. `main` is the live site.
+2. Keep the change small and about one thing.
+3. Run the checks. CI runs the same ones.
 
 ```bash
-main          # Production branch
-├── test      # Test environment
-└── feature/* # Feature branches
+npm run lint       # ESLint and the type check
+npm run test:ui    # site tests
+npm run qa:smoke   # data job tests
 ```
 
-### Creating a Feature
+4. Open a pull request against `test` that says what changed and why. Add a screenshot for anything visible, at phone
+   width too.
 
-1. **Update your fork**
-```bash
-git checkout test
-git pull upstream test
-```
+### Code style
 
-2. **Create feature branch**
-```bash
-git checkout -b feature/your-feature-name
-```
-
-3. **Make changes**
-```bash
-# Edit files
-git add .
-git commit -m "Type: Description"
-```
-
-4. **Test thoroughly**
-```bash
-# Run local tests
-npm test
-# Test in browser
-```
-
-5. **Push to your fork**
-```bash
-git push origin feature/your-feature-name
-```
-
-6. **Create Pull Request**
-- Target: `test` branch
-- Include description
-- Reference any issues
-
-### Commit Messages
-
-Use conventional commits format:
-
-```
-type(scope): description
-
-[optional body]
-
-[optional footer]
-```
-
-**Types:**
-- `feat`: New feature
-- `fix`: Bug fix
-- `docs`: Documentation
-- `style`: Formatting
-- `refactor`: Code restructuring
-- `test`: Adding tests
-- `chore`: Maintenance
-
-**Examples:**
-```bash
-feat(dashboard): add date range filter
-fix(api): handle rate limiting correctly
-docs(readme): update installation steps
-```
-
-## Coding Standards
-
-### JavaScript Style
-
-```javascript
-// Use ES6+ features
-const fetchData = async () => {
-  try {
-    const response = await fetch(url);
-    return await response.json();
-  } catch (error) {
-    console.error('Error:', error);
-    throw error;
-  }
-};
-
-// Clear variable names
-const politicalEntries = []; // Good
-const pe = []; // Bad
-
-// Comment complex logic
-// Calculate severity based on multiple factors
-const severity = calculateSeverity(impact, scope, urgency);
-
-// Use const/let, not var
-const API_KEY = 'key'; // Constant
-let counter = 0; // Variable
-```
-
-### HTML/CSS Style
-
-```html
-<!-- Semantic HTML -->
-<article class="entry-card">
-  <header>
-    <h2 class="entry-title">Title</h2>
-  </header>
-  <section class="entry-content">
-    <p>Content here</p>
-  </section>
-</article>
-
-<!-- Accessible forms -->
-<label for="search">Search:</label>
-<input id="search" type="search" aria-label="Search entries">
-```
-
-```css
-/* Mobile-first CSS */
-.entry-card {
-  padding: 1rem;
-  margin-bottom: 1rem;
-}
-
-/* Use CSS variables */
-:root {
-  --primary-color: #2c3e50;
-  --danger-color: #e74c3c;
-}
-
-/* BEM naming convention */
-.card {}
-.card__title {}
-.card__content {}
-.card--featured {}
-```
-
-### SQL Style
-
-```sql
--- Clear table and column names
-CREATE TABLE political_entries (
-    id SERIAL PRIMARY KEY,
-    date DATE NOT NULL,
-    -- Add comments for complex columns
-    severity TEXT CHECK (severity IN ('low', 'medium', 'high'))
-);
-
--- Uppercase SQL keywords
-SELECT id, title, date
-FROM political_entries
-WHERE archived = false
-ORDER BY date DESC;
-```
-
-## Testing Requirements
-
-### Before Submitting PR
-
-- [ ] Code runs without errors
-- [ ] No console warnings
-- [ ] Tested in Chrome and Firefox
-- [ ] Mobile responsive verified
-- [ ] Accessibility checked
-- [ ] Performance acceptable
-- [ ] Documentation updated
-
-### Test Coverage Areas
-
-1. **Functionality**
-   - Feature works as intended
-   - Edge cases handled
-   - Error states managed
-
-2. **Compatibility**
-   - Cross-browser testing
-   - Mobile devices
-   - Different screen sizes
-
-3. **Performance**
-   - Page load < 3 seconds
-   - No memory leaks
-   - Efficient queries
-
-4. **Security**
-   - Input sanitization
-   - XSS prevention
-   - SQL injection prevention
-
-## Pull Request Process
-
-### PR Checklist
-
-```markdown
-## Description
-Brief description of changes
-
-## Type of Change
-- [ ] Bug fix
-- [ ] New feature
-- [ ] Documentation update
-- [ ] Performance improvement
-
-## Testing
-- [ ] Tested locally
-- [ ] Tested on mobile
-- [ ] No console errors
-
-## Screenshots
-(if applicable)
-
-## Related Issues
-Fixes #123
-```
-
-### Review Process
-
-1. **Automatic Checks**
-   - GitHub Actions pass
-   - No merge conflicts
-   - Code formatting correct
-
-2. **Manual Review**
-   - Code quality
-   - Performance impact
-   - Security considerations
-   - Documentation updates
-
-3. **Approval Requirements**
-   - At least 1 review
-   - All comments addressed
-   - Tests passing
-
-### After Merge
-
-1. Changes tested on `test` branch
-2. Verified on test environment
-3. Cherry-picked to `main` if approved
-4. Deployed to production
+- Comments say why, not what. No commented-out code.
+- Small files and functions. ESLint warns about long ones; its errors block.
+- Read and follow the code around your change. The patterns in use are in [code-patterns.md](code-patterns.md).
+- Database changes are numbered files in `migrations/` that can run twice without harm.
 
 ## Reporting Issues
 
@@ -436,81 +181,6 @@ Instead:
 4. Potential impact
 5. Suggested fix (if any)
 
-## Recognition
-
-### Contributors
-
-All contributors will be recognized in:
-- README.md contributors section
-- CHANGELOG.md for significant contributions
-- GitHub contributors page
-
-### Types of Recognition
-
-- 🐛 Bug Hunter - Found and reported bugs
-- 💻 Code Contributor - Submitted merged PRs
-- 📖 Documentation - Improved docs
-- 🎨 Design - UI/UX improvements
-- 🧪 Testing - Extensive testing contributions
-- 🌍 Translation - Localization efforts
-
-## Resources
-
-### Documentation
-
-- [README](../README.md) - Project overview
-- [ARCHITECTURE](./ARCHITECTURE.md) - Technical details
-- [API](./API.md) - API documentation
-- [TESTING](./TESTING.md) - Testing guide
-- [TROUBLESHOOTING](./TROUBLESHOOTING.md) - Common issues
-
-### External Resources
-
-- [Supabase Docs](https://supabase.com/docs)
-- [GitHub Actions](https://docs.github.com/actions)
-- [OpenAI API](https://platform.openai.com/docs)
-- [Netlify Docs](https://docs.netlify.com)
-
-### Communication Channels
-
-- **GitHub Issues** - Bug reports and features
-- **GitHub Discussions** - General discussion
-- **Email** - contact.trumpytracker@gmail.com
-
-## Development Tips
-
-### Performance
-
-- Use caching where appropriate
-- Minimize API calls
-- Optimize database queries
-- Lazy load large datasets
-- Compress images
-
-### Security
-
-- Never commit API keys
-- Sanitize all inputs
-- Use parameterized queries
-- Implement rate limiting
-- Follow OWASP guidelines
-
-### Accessibility
-
-- Use semantic HTML
-- Add ARIA labels
-- Ensure keyboard navigation
-- Test with screen readers
-- Maintain color contrast
-
-### Code Quality
-
-- Write self-documenting code
-- Add comments for complex logic
-- Keep functions small
-- Use meaningful names
-- Handle errors gracefully
-
 ## License
 
 By contributing, you agree that your contributions will be licensed under the same public domain license as the project.
@@ -528,5 +198,5 @@ Thank you for helping make government more transparent and accountable!
 
 ---
 
-*Last Updated: August 17, 2025*
+*Last Updated: December 21, 2026*
 *Contributing Guide Version: 1.0*
