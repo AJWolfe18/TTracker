@@ -2,7 +2,7 @@
 // One flat, chronological list of developments across every tracked domain.
 // The spine pages backwards through history with per-source keyset cursors and
 // server-side alarm predicates so the default view (alarm 4+) never bulk-fetches
-// rows it won't show (egress rule, CLAUDE.md #11).
+// rows it won't show (data transfer rule, CLAUDE.md).
 
 import { SEVERITY_TO_ALARM } from './adapter';
 
@@ -195,7 +195,7 @@ interface SourceSpec {
   alarm: (min: AlarmMin) => string | null;
 }
 
-// Tight selects on purpose — never widen these to * (egress rule, CLAUDE.md #11).
+// Tight selects on purpose — never widen these to * (data transfer rule, CLAUDE.md).
 // Key order is the chip display order (mockup rev 6).
 const SPECS: Record<TimelineSource, SourceSpec> = {
   stories: {

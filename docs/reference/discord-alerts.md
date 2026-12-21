@@ -109,7 +109,7 @@ title with `[TEST]` and links the TEST site's admin.
 - Pardons rows the scraper cannot type (a mixed DOJ section whose warrant cannot be read) are held
   for up to 3 runs, then inserted as `pardon` and flagged: `docs/common-issues.md`, "Pardons: a pardon
   shows as a commutation".
-- Every skipped item writes a `pipeline_skips` row (admin, Skips tab): `CLAUDE.md`, anti-patterns.
+- Every skipped item writes a `pipeline_skips` row (admin, Skips tab): `CLAUDE.md`, "Always".
 
 ## Where this is enforced
 

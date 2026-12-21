@@ -1,531 +1,155 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
-## 🚀 TLDR (Read This First)
-
-**Project**: TrumpyTracker - AI-powered political accountability tracker (RSS feeds → Stories → AI summaries)
-**Environment**: TEST branch (Supabase TEST DB) | PROD = main branch (protected, PR-only)
-**Budget**: <$100/month HARD LIMIT (raised from $50 on November 7, 2026 to fit Supabase Pro)
-**Critical**: ALWAYS work on `test` branch | NEVER `git push origin main` (blocked)
-**Workflow**: Code → local tests → `/simplify` → in-session two-pass review → local Codex (Claude runs it: `npm run codex:review -- <brief.md>`) → `/end-work` (saves memory, commits + pushes to `test`, then TEST migrations/deploys, updates ADO). Codex comes BEFORE anything shared (TEST included).
-**Source of Truth**: ADO for status, plans for implementation details only
-**Tools Available**: Supabase MCP, Azure DevOps MCP, Memory MCP (3-tier: global + project HOT + project DEEP — see `docs/memory-policy.md`)
-**Owner**: Josh (non-dev PM) - Wants business impact, single recommendations, cost clarity
-
----
-
-## 📁 Quick Reference
-
-**First 3 commands every session:**
-1. Read `memory-global` + `memory-project` (HOT) → understand context. Do NOT bulk-read `memory-deep` (archive) — `search_nodes` it on demand only. Rules: `docs/memory-policy.md`
-2. `git branch --show-current` → Must be `test`
-3. Check if memory or ADO references an active plan → EXECUTE it (don't re-plan)
-
-**Key docs:**
-- `/docs/features/[feature]/` - PRD, plans, notes for active features
-- `/docs/handoffs/` - Session handoffs
-- `/docs/guides/ado-workflow.md` - ADO states and work item types
-- `/docs/guides/prod-deployment-checklist.md` - PROD deployment requirements
-- `/docs/guides/feature-flags.md` - Feature flag system for safe deployments
-- `/docs/database/database-schema.md` - Full schema reference
-
-**Feature folders:** Each major feature gets its own folder in `/docs/features/`:
-```
-docs/features/
-├── pardons-tracker/     # Active feature
-│   ├── prd.md
-│   └── plan.md
-└── rss-enrichment/      # System feature
-    └── spicy-prompts-guide.md
-```
-
----
-
-## 🔄 Session Workflow Checklist
-
-### ✅ Start Every Session (5 min)
-- [ ] Read `memory-global` + `memory-project` (HOT) FIRST (search `memory-deep` only if task touches old work)
-- [ ] Verify on `test` branch: `git branch --show-current`
-- [ ] Query ADO via `/ado` command (if ticket-based work)
-- [ ] Review existing plan in `/docs/features/[feature]/` OR create if complex
-- [ ] Read `/docs/code-patterns.md` and `/docs/common-issues.md` before implementing
-- [ ] Create TodoList with FULL workflow (code → validate → QA → `/end-work`)
-
-### 🔨 During Work
-- [ ] Follow plan/todos linearly (don't jump around)
-- [ ] Validate with subagent BEFORE marking todos complete
-- [ ] Check MCP tools before claiming "I can't"
-- [ ] **Run `/simplify` first** (human-readable code, Josh November 27, 2026), re-run tests, then **run two-pass code review** on any non-trivial change:
-  1. `Task(feature-dev:code-reviewer)` — pattern compliance, bugs, security
-  2. `Agent(superpowers:code-reviewer)` — production readiness, architecture, requirements alignment
-  - Fix Critical/Important findings before proceeding
-  - **Pattern over patches** (Josh, November 28, 2026): before fixing any review findings (simplify, code review, Codex), group them by root cause. When two or more share a cause, fix the cause once; patch only true one-offs. If a second review round finds issues in the same area, redesign that part. Report fixes as "N fixed by one pattern change, M one-off".
-  - Skip only for: typo fixes, single-line changes, config tweaks
-
-### ✅ End Every Session
-- [ ] Run `/end-work` — this handles: memory save, handoff doc, code review, QA, commit, push, ADO update
-- [ ] If schema/architecture/patterns changed → Update relevant doc in `/docs/`
-
-**Skip plan for:** Simple bugs, 1-2 file changes, well-understood patterns
-**Create feature folder for:** New features, architecture changes, cost analysis needed
-
----
-
-## 📋 Working with Plans
-
-### Plans vs ADO
-
-| What | Where | Purpose |
-|------|-------|---------|
-| **Status** | ADO ticket | Current state, blockers, progress |
-| **Implementation details** | Plan doc | Technical steps, code patterns |
-| **Issues/blockers** | ADO comments | Problems encountered |
-| **Session state** | Memory MCP | Context for next session (auto-saved via `/end-work`) |
-
-**Plans are ephemeral** - they hold implementation details during active development.
-**ADO is persistent** - it tracks status across sessions.
-
-### Decision Tree: Plan or Execute?
-
-| Situation | Action |
-|-----------|--------|
-| Handoff references existing plan | **EXECUTE** that plan (don't create new) |
-| Complex feature (3+ files, multi-phase) | **CREATE** plan in `/docs/features/[feature]/` |
-| Simple task (1-2 files, clear scope) | **JUST DO IT** (no plan needed) |
-| Bug fix with known cause | **JUST DO IT** |
-
-### When Plan Exists:
-1. Open plan file at specified location
-2. Check ADO ticket for current status
-3. Execute tasks from plan sequentially
-4. Update ADO when milestones complete
-5. Run `/end-work` to save state and wrap up
+Guidance for Claude Code in this repository. Keep this file under 200 lines: detail belongs in `.claude/rules/`
+(loads when you open a matching file) or `docs/`.
+
+## The project
+
+**TrumpyTracker** is an AI-powered political accountability tracker: news feeds become clustered Stories with AI
+summaries, next to Executive Orders, SCOTUS cases and Pardons.
+
+- **Owner:** Josh, a product manager, not a developer. Lead with business impact, give one recommendation, state the cost.
+- **Budget:** $100/month hard limit across all services. State the $ impact of every new feature or AI call.
+- **Status lives in ADO.** Plans in `docs/features/<feature>/` hold implementation detail only, never status.
+- **Stack:** Node.js (ESM), Supabase (Postgres + Edge Functions), Vite + React + TypeScript frontend on Netlify, GitHub
+  Actions for jobs. `public/admin.html` is a standalone page with no build step.
+- **AI:** Claude cloud agents write all editorial copy (Stories, SCOTUS, EO, Pardons) and judge clustering. OpenAI does
+  article tags (GPT-4o-mini) and embeddings only. Why: `docs/decisions/0001-claude-agents-over-gpt-pipelines.md`.
+- **No Python in this repo.** Use Node or SQL.
+
+## Start of a session
+
+1. Read `memory-global` and `memory-project` (HOT). Search `memory-deep` only when the task touches old work; never load
+   it whole. Rules: `docs/memory-policy.md`. Built-in auto-memory is off.
+2. `git branch --show-current` must say `test`.
+3. If memory or ADO points to an existing plan, execute it. Do not write a new one.
+4. Before implementing, check `docs/code-patterns.md` and `docs/common-issues.md` for the area you are touching.
+
+**Plan or just do it?** Write a plan in `docs/features/<feature>/` for a new feature, an architecture change or 3+ files
+across phases. A bug with a known cause or a 1-2 file change needs no plan. One story = one session.
+
+## Branches and environments
+
+| | TEST | PROD |
+|---|---|---|
+| Branch | `test` | `main` (protected, PR only) |
+| Site | Netlify branch deploy | trumpytracker.com |
+| Supabase ref | `wnrjrywpcadwutfykflu` | `osjbulmltfpcoldydexg` |
+
+- Always work on `test`. **Never `git push origin main`.**
+- Never merge `test` into `main`. Cherry-pick tested commits onto a deploy branch cut from `main`.
+- `.env` points at TEST. Check which database you are on before any data operation.
+- PROD database writes, PROD migrations, PROD function deploys and merges to `main` wait for Josh's OK.
+
+### For TEST (normal work)
+
+The order and the round limits are defined here only; skills and guides point to this section. Nothing shared is touched
+until step 5, because TEST's site, database and functions are shared.
+
+1. Change the code and run the tests: the relevant `qa:*` suite, then `npm run qa:smoke`. Try 2-3 edge cases. One
+   exception to "nothing shared": `qa:integration` and `qa:concurrency` (both in smoke) write test rows to the TEST
+   database, so they fail while it is paused. If the change alters what they call, run them after step 5 instead.
+2. Run `/simplify` (Josh wants human-readable code), then re-run the tests.
+3. Run `/code-review medium` or higher. Fix the real findings and tell Josh the level you ran.
+4. Run local Codex yourself: write a brief that opens with "run git status first and stop if you cannot see the working
+   tree", then `npm run codex:review -- <brief.md>`. Fix findings, re-run (see the round limits below), report to Josh.
+5. Commit and push to `test`, then apply TEST migrations and deploy TEST edge functions.
+6. Check every acceptance criterion, then move the card to Testing. `/end-work` runs steps 2 to 6, then saves memory and
+   writes the handoff.
+
+**Skip steps 2 to 4** only for typo fixes, single-line changes, config tweaks and docs-only changes.
+
+**Codex round limits:**
+- **Default, and always for PROD data, migrations, edge functions and the pipeline:** run until clean.
+- **Read-only tooling and reader-facing pages:** at most 2 rounds, as long as every major finding (P1, or a P2 that can
+  realistically happen) is fixed. Log the leftover edge cases on the card; the review then counts as passed.
+
+**Pattern over patches:** before fixing review findings, group them by root cause. When two or more share a cause, fix
+the cause once. If a second round finds issues in the same area, redesign that part. Report as "N fixed by one pattern
+change, M one-off".
+
+All review is local. Nothing reviews PRs on GitHub: never post `@codex review`. Full guide: `docs/guides/pr-workflow.md`.
+
+### For PROD (deployments)
+
+1. Go through `docs/guides/prod-deployment-checklist.md` and `docs/guides/security-checklist.md`.
+2. Check `.claude/test-only-paths.md` and leave those files out. Add new one-time scripts and debug tools to it.
+3. Cut a deploy branch from `main`, cherry-pick the reviewed commits, open a PR with `gh pr create`.
+4. Merge with `gh pr merge --squash` after Josh's OK. It deploys to trumpytracker.com.
+5. Run `npm run verify:prod` for cards whose criteria can only be proven on PROD.
+
+New reader-facing features ship with their flag OFF in `public/shared/flags-prod.json`, are checked with
+`?ff_<name>=true`, then switched on. Guide: `docs/guides/feature-flags.md`.
+
+## Agents and tools
+
+- **Work inline by default.** Use agents only for autonomous multi-lane sessions, advisor passes (our own critique
+  agents) and truly parallel independent work. Tests, reviews and ADO work stay in the main session.
+- Check the available MCP tools before saying "I can't".
+- **ADO:** use the `/ado` skill (REST + jq). Never call the ADO MCP tools for a single item: they return 20-30K tokens.
+  States and types: `docs/guides/ado-workflow.md`. When something needs an ADO update, do it, don't just say it.
+- **ADO MCP says "PAT expired" on a new PAT:** read `docs/guides/mcp-pat-troubleshooting.md` first. The token lives in
+  `~/.claude.json`, not in a settings file.
+- **TEST data:** `mcp__supabase-test__postgrestRequest`. It can write rows but cannot run DDL.
+
+## Always
+
+- **Never skip work silently.** Every `continue` or early `return` that skips work first writes a `pipeline_skips` row
+  with `recordSkip()` from `scripts/lib/skip-reasons.js` (ADO-466).
+- **Pagination** is cursor-based (`lt('id', cursor)` + `order` + `limit`), never OFFSET or `range()`.
+- **Timestamps** are UTC `timestamptz`.
+- **Migrations** use `IF NOT EXISTS` and state `ON DELETE` behavior. **SQL** is parameterized.
+- **Edge functions** return CORS headers. **Async code** handles its errors.
+- **No `console.log`** in committed code; scripts use `process.stdout.write`.
+- Read existing files before creating new ones, and prefer editing.
+- Never ignore a red CI badge. "Lint PROD References" fails when a script hardcodes the PROD ref: remove it, or add a
+  legitimate file to the allowlist in `.github/workflows/lint-prod-refs.yml`.
 
-### DON'T DO THIS:
-- ❌ Track STATUS in plan docs (use ADO)
-- ❌ Create new plan when one already exists
-- ❌ Skip `/end-work` — it saves session state to memory
-- ❌ Duplicate ADO info in multiple places
-
----
-
-## ⚠️ CRITICAL BRANCH RULES ⚠️
-
-### 🔒 MAIN BRANCH IS PROTECTED
-- **Main branch requires PRs** - Direct pushes are BLOCKED by GitHub
-- **ALWAYS WORK ON `test` BRANCH**
-- **NEVER `git push origin main`** - It will fail (protected)
-- **Use PR workflow for PROD deployments** (see below)
-
-### ✅ Correct workflow:
+## Data transfer and AI spend
 
-**For TEST (normal work):**
-1. Always work on `test` branch
-2. Fix + local tests (unit, PGlite, `npm run qa:smoke`) - these touch nothing shared
-3. Run `/simplify` on the change and re-run the tests (Josh, November 27, 2026: "I want this to be human readable code"). Every non-trivial change, same skip list as the review
-4. In-session two-pass code review (see "During Work"; `/code-review medium` or higher counts), fix real findings
-5. Write the Codex brief and run it yourself: `npm run codex:review -- <brief.md>` (Josh, November 28, 2026: he prefers Claude runs it; it uses his Codex app login, read-only, on the working tree). Fix findings and re-run until clean, then report the results to Josh. **Read-only tooling** (reports, checkers like `verify:prod`, dev scripts that write nothing shared) is capped at **2 Codex rounds**, provided every major finding (P1, or a P2 that can realistically happen) is fixed; log the remaining edge cases on the card instead of another round (Josh, November 28, 2026). Anything touching PROD data, migrations or the pipeline still runs until clean
-6. Only then: commit + push to `test` (auto-deploys to Netlify TEST), apply TEST migrations, deploy TEST edge functions
-7. **Why this order (November 7, 2026):** pushing first was left over from when Codex reviewed PRs on GitHub (retired August 25, 2026). Codex now runs locally on unpushed code, and TEST's database, edge functions and site are shared, so an unreviewed push can break TEST (it did: ADO-547 moves, November 7)
+- Supabase is on Pro: **250 GB a month** of data transfer is included, then $0.09/GB. PROD is still a small server, so
+  keep reads tight: name the columns (never `select=*`), always set a `limit` (10 when exploring), and never fetch
+  `embedding` or `content` unless the task needs them.
+- Before a bulk or re-cluster script, state how much data it moves. 1,800 articles with embeddings is about 5-7 GB.
+- Before any OpenAI call, check today's `spent_usd` in the `budgets` table. Over $5.00, stop.
+  Details: `docs/guides/budget-enforcement.md`.
 
-**For PROD (deployments only):**
-1. Create deployment branch from `main`
-2. **Check `.claude/test-only-paths.md`** - skip commits for test-only files
-3. Cherry-pick tested commits from `test`
-4. Push deployment branch
-5. Create PR to `main` via `gh pr create`
-6. **Review is done locally BEFORE the PR** (two-pass review + local Codex via `npm run codex:review -- <brief.md>`). GitHub `@codex review` was retired August 25, 2026 — do NOT comment it on PRs
-7. Merge PR (auto-deploys to trumpytracker.com)
-
-### ❌ What will break:
-- `git push origin main` → ❌ BLOCKED (protected branch)
-- `git merge test` into main → ❌ WRONG (use cherry-pick)
-- Editing files on main → ❌ BLOCKED (must use PR)
-
----
-
-## 🚀 Promotion to PROD
-
-### Before Creating PR to Main:
-- [ ] Changes tested on TEST environment
-- [ ] `npm run qa:smoke` passes
-- [ ] Local code review passed (two-pass; Critical/P1/P2 findings addressed)
-- [ ] Security quick-check: `/docs/guides/security-checklist.md`
-- [ ] **PROD deployment checklist:** `/docs/guides/prod-deployment-checklist.md`
-  - Migrations, edge functions, workflows, secrets all accounted for
-- [ ] Check `.claude/test-only-paths.md` - skip test-only files
-
-### Test-Only Tracking:
-**File:** `.claude/test-only-paths.md`
-
-**Add to this file when:**
-- Creating one-time scripts (migration helpers, data fixes)
-- Adding debug/monitoring tools not needed in prod
-- Temporary config changes for testing
-
----
-
-## 📜 Critical Rules
-
-1. 🧪 **MANDATORY TESTING: Use Task tool (general-purpose agent) to validate ALL code changes before commit/PR**
-   - After ANY code changes to scripts/, supabase/functions/, migrations/
-   - Before marking todos complete
-   - Before creating PRs
-   - Test edge cases, regressions, and integration points
-   - Example: `Task(general-purpose): "Validate RSS fix - test duplicate URLs, check DB constraints, verify no errors"`
-   - **Before pushing:** Run relevant QA tests (`npm run qa:smoke` or specific test suite)
-
-2. **Work on TEST branch unless explicitly told otherwise**
-
-3. **Check available MCP tools FIRST** - Never claim "I can't" without verifying
-
-4. **ADO Operations via `/ado` command** - Avoids 20K+ context cost
-   - ADO MCP tools return full work item dumps (20-30K tokens each) - never call them directly for one item
-   - Use `/ado` command to query/update work items: REST + jq reads (~0.5-2K tokens) and REST JSON Patch writes (~0.1-0.5K), both in the main session
-   - No subagent for ADO. Agents are allowed again (October 1, 2026), but only for specific cases: autonomous multi-lane sessions, advisor passes, and parallel independent work. Work inline by default
-   - See `.claude/skills/ado/SKILL.md` for syntax
-
-5. **Auto-QA always** - Check edge cases, regressions, cost after every change
-
-6. **Session state to Memory MCP + Handoff** - Use `/end-work` to save memory snapshots AND create a handoff doc in `/docs/handoffs/` for every non-trivial session
-
-7. **State cost implications** - Always mention $ impact for new features
-
-8. **Follow PR workflow** - See `/docs/guides/pr-workflow.md` for full PR process
-   - **PR code review is LOCAL:** two-pass review in-session + local Codex, run by Claude with `npm run codex:review -- <brief.md>` (guidelines in `AGENTS.md`)
-   - GitHub `@codex review` comments were retired August 25, 2026 — never post them
-
-9. **Use TodoWrite for workflow tracking** - Include full workflow items (code + validation + ADO + handoff) in todos
-
-10. **All code review is local** - the GPT-4o API review workflow was removed (no OpenAI credits) and GitHub `@codex review` was retired August 25, 2026. Review = in-session two-pass + local Codex (`npm run codex:review -- <brief.md>`). Nothing reviews PRs on GitHub anymore
-
-11. **🚨 DATABASE EGRESS: Minimize data transfer from Supabase**
-   - Supabase free tier = 5GB/month egress. Overages cost $0.09/GB
-   - **MCP queries:** Always use `select=id,field1,field2` not `select=*`
-   - **Always use `limit`:** Default to `limit=10` for exploration
-   - **NEVER fetch `embedding` or `content` fields** unless absolutely required (embeddings = 6KB each, content = 5KB+ each)
-   - **Re-cluster/backfill scripts are EXPENSIVE:** Fetching 1800 articles with embeddings = ~5-7GB egress
-   - **Before running bulk scripts:** Warn about egress cost, consider if necessary
-
-12. **🚩 FEATURE FLAGS: Use for new features deploying to PROD**
-   - New features deploy with flag OFF in `public/shared/flags-prod.json`
-   - Test on PROD with URL override: `?ff_featurename=true`
-   - Flip flag ON only after verification
-   - See `/docs/guides/feature-flags.md` for full guide
-   - **v1→v2 migrations:** Plan compatibility upfront (database, backend, frontend layers)
-
-**For session workflow, communication style, and documentation structure, see `/docs/PROJECT_INSTRUCTIONS.md`**
-
----
-
-## ❌ Anti-Patterns (What NOT to Do)
-
-### Git/Deployment
-- ❌ `git push origin main` - BLOCKED by branch protection (use PRs)
-- ❌ `git merge test` into main - WRONG (use cherry-pick from test to deployment branch)
-- ❌ Direct edits on main branch - BLOCKED (must use PR workflow)
-- ❌ Posting `@codex review` on PRs - Retired August 25, 2026; review happens locally before the PR
-
-### CI Workflows
-- ❌ Ignoring "Lint PROD References" failures - This workflow prevents hardcoded PROD URLs in test code
-  - If it fails: A script has a hardcoded PROD Supabase reference not in the allowlist
-  - To fix: Either remove the hardcoded ref OR add to allowlist in `.github/workflows/lint-prod-refs.yml`
-  - Allowlist is for legitimate uses (e.g., PROD detection for safety prompts, not actual connections)
-  - **Never ignore red badges** - they mean something is wrong
+## Commands
 
-### Database
-- ❌ OFFSET pagination - Slow at scale (use cursor-based with `lt('id', cursor)`)
-- ❌ `timestamp` without timezone - Always use `timestamptz`
-- ❌ Missing `IF NOT EXISTS` in migrations - Breaks idempotency
-- ❌ Hardcoded IDs in queries - Use parameterized queries
-- ❌ Missing `ON DELETE` behavior - Always specify CASCADE/SET NULL/RESTRICT
-
-### Database Egress (costs real money!)
-- See Critical Rule #11 above for the full egress rules — don't duplicate here.
-
-### Code
-- ❌ Object references in `useEffect` dependencies - Causes infinite loops
-- ❌ Missing CORS headers in Edge Functions - Breaks frontend calls
-- ❌ `console.log` in production - Remove before commit
-- ❌ Unhandled promise rejections - Always use try-catch for async
-- ❌ **Silent skips without DB record** (ADO-466) - Every `continue`/early `return` that skips work MUST write a row to `pipeline_skips` before skipping. Use `recordSkip()` from `scripts/lib/skip-reasons.js`:
-  ```js
-  import { recordSkip, PIPELINES, REASONS } from './lib/skip-reasons.js';
-  await recordSkip(supabase, {
-    pipeline: PIPELINES.RSS_ENRICHMENT, reason: REASONS.BUDGET_EXCEEDED,
-    entity_type: 'story', entity_id: story.id, metadata: { spent_usd }
-  });
-  continue;
-  ```
-  - `recordSkip()` never throws — safe to call before any skip
-  - Add new pipelines/reasons to `skip-reasons.js` (not inline strings) so typos fail JS lookup, not DB
-  - Observability via admin dashboard → Failures tab (code name `skips`)
-
-### Workflow
-- ❌ Say "needs ADO update" - DO IT immediately via `/ado` command
-- ❌ Skip validation testing - Use Task tool (general-purpose agent) first
-- ❌ Assume "I can't" - Check available MCP tools first
-- ❌ Create new files without reading existing - ALWAYS prefer editing existing files
-- ❌ Skip QA tests before push - Run `npm run qa:smoke` or relevant suite
-
-### Cost/Budget
-- ❌ Propose features without stating cost - Always mention $ impact
-- ❌ Ignore daily budget limits - Check `budgets` table before OpenAI calls
-- ❌ Use expensive models unnecessarily - GPT-4o-mini for mechanical tasks (entity extraction); editorial enrichment uses Claude agents (mini-era editorial output caused the SCOTUS/EO quality failures — see `docs/decisions/0001-claude-agents-over-gpt-pipelines.md`)
-
-### Language/Runtime
-- ❌ **Using Python in this project** - NO PYTHON IN THIS REPO
-  - This is a Node.js/JavaScript project
-  - Never run `python3`, `pip`, or Python scripts
-  - For data processing: Use `node -e "..."` or SQL via MCP
-
----
-
-## Project Context
-
-**TrumpyTracker** is an AI-powered political accountability tracker that aggregates news from RSS feeds, clusters related articles into stories, and enriches them with AI summaries.
-
-**Owner:** Josh (Product Manager, non-developer) - Prefers business impact explanations and single recommendations with cost implications stated clearly.
-
-**Budget:** <$100/month hard limit
-
----
-
-## 💰 Budget Enforcement
-
-**Hard Limits:**
-- Total: $100/month across all services (Josh, November 7, 2026; was $50 - doubled so Supabase Pro at $25/month fits, ADO-585)
-- Daily pipeline cap: $5/day for story enrichment
-- Supabase egress: 5GB/month free tier (overages: $0.09/GB)
-- Current spend: query the `budgets` table (don't trust a number hardcoded here)
-
-**Per-operation costs, spend-check SQL, and monitoring:** `/docs/guides/budget-enforcement.md`. Before any OpenAI call, check today's `spent_usd` in the `budgets` table — if over $5.00, HALT enrichment.
-
-**CRITICAL RULE: Always state cost implications before proposing new features or suggesting additional AI calls.**
-
----
-
-## Environment Architecture
-
-### TEST Environment (test branch)
-- **Database:** Supabase TEST (RSS + Story Clustering schema)
-- **Deploy:** Auto-deploy to Netlify test site
-- **Status:** Active development (live counts: query Supabase, don't hardcode here)
-- **Marker File:** `TEST_BRANCH_MARKER.md` presence indicates TEST environment
-
-### PROD Environment (main branch)
-- **Database:** Supabase PROD (RSS v2 - same schema as TEST)
-- **Deploy:** Auto-deploy to trumpytracker.com
-- **Status:** Production RSS v2 system
-
-**NEVER merge test→main. Always cherry-pick tested commits.**
-
-### GitHub Secrets
-Full table of exact secret names: `/docs/guides/prod-deployment-checklist.md`.
-
-**Gotcha:** Workflows inject secrets into `SUPABASE_SERVICE_ROLE_KEY`. The secret NAME is `SUPABASE_SERVICE_KEY` but scripts read `SUPABASE_SERVICE_ROLE_KEY`.
-
-## Development Commands
-
-### QA Tests
-See the `qa:*` scripts in `package.json` for the full suite list (`npm run qa:smoke` for the smoke suite).
-
-### Supabase Edge Functions
 ```bash
-# Project References (IMPORTANT - use correct ref for environment):
-# TEST:  --project-ref wnrjrywpcadwutfykflu  (TrumpyTracker-Test)
-# PROD:  --project-ref osjbulmltfpcoldydexg  (TrumpyTracker)
-
-# Deploy pattern (function names = folders in supabase/functions/)
-supabase functions deploy <function-name> --project-ref wnrjrywpcadwutfykflu
+npm run qa:smoke                                    # smoke suite; other qa:* scripts are in package.json
+npm run codex:review -- <brief.md>                  # local Codex review
+gh workflow run "RSS Tracker - TEST" --ref test     # run the TEST news job (PROD runs every 2 hours)
 ```
 
 ### Database Migrations
-Each file in `/migrations/` is applied by hand, TEST first, then PROD after Josh's go: the Supabase SQL Editor, or the Supabase CLI v3. A bare `supabase` here is an old v2 without `db query`, so call the npx-cache v3 binary by path (it loads `supabase/config.toml` since ADO-648):
+
+Files in `migrations/` are applied by hand: TEST first, then PROD after Josh's go. A bare `supabase` on this PC is an old
+v2 without `db query`, so call the v3 binary by path (the Supabase SQL Editor also works):
+
 ```bash
 SB="$LOCALAPPDATA/npm-cache/_npx/b96a6bd565c470ce/node_modules/@supabase/cli-windows-x64/bin/supabase.exe"
 "$SB" db query --remote=<ref> --yes -f migrations/<NNN>_<name>.sql   # writes (hosted targets need --yes)
 "$SB" db query --remote=<ref> --read-only "SELECT ..."               # read-only checks
+"$SB" functions deploy <function-name> --remote=<ref> --yes          # edge functions (names = supabase/functions/)
 ```
+
 Check that the last result matches the file's EXPECT line.
 
-## Core Architecture
+## Where things are
 
-### RSS Ingestion Pipeline
+| Need | Go to |
+|---|---|
+| System map, who enriches what, secrets, kill switches | `docs/ARCHITECTURE.md` |
+| Tables, enums, lifecycle, RSS feed SQL | `docs/database/database-schema.md` |
+| Running and debugging the news pipeline | `docs/guides/features/rss-pipeline-operations.md`, `docs/common-issues.md` |
+| Cloud agents, and what to do when one is denied | `docs/reference/cloud-agent-runbook.md`, `docs/reference/cloud-classifier-playbook.md` |
+| Discord alerts | `docs/reference/discord-alerts.md` |
+| Voice and tone | `docs/PRODUCT_VISION.md`, `public/shared/tone-system.json` |
+| GitHub secret names | `docs/guides/prod-deployment-checklist.md` |
+| Everything else | `docs/README.md` |
 
-**Current System (TTRC-266 - Inline Automation):**
-```
-GitHub Actions (every 2 hours on main, manual on test)
-    ↓ Runs
-rss-tracker-supabase.js (inline script)
-    ├── Fetches all active feeds directly
-    ├── Clusters articles into stories
-    └── Enriches stories with AI summaries
-        ↓ Writes to
-Stories + Articles Tables
-    ↓ Queries via
-Edge Functions (stories-active, stories-detail) + PostgREST direct reads
-    ↓ Serves
-Frontend (Vite + React app)
-```
+## End of a session
 
-**Trigger Methods:**
-- **TEST:** `gh workflow run "RSS Tracker - TEST" --ref test`
-- **PROD:** Auto-runs every 2 hours via `rss-tracker-prod.yml`, started by the Netlify scheduled function `rss-prod-trigger` (GitHub's cron is a degraded backup since August 27, 2026). Setup/troubleshooting: `docs/guides/rss-prod-external-trigger.md`
-
-### Database Schema (Summary)
-
-**Core tables:** `stories`, `articles`, `article_story`, `feed_registry`, `budgets`
-
-**Key constraints:**
-- Articles: UNIQUE(url_hash, published_date)
-- Stories: UNIQUE(story_hash), status: 'active' | 'closed' | 'archived'
-
-**Critical RPCs:**
-- `attach_or_create_article()` - Idempotent article insertion
-- `get_stories_needing_enrichment()` - Find unenriched stories
-
-**Full schema:** `/docs/database/database-schema.md`
-
-## Important Patterns
-
-### Pagination
-**ALWAYS use cursor-based pagination (`lt('id', cursor)` + `order` + `limit`). NEVER use OFFSET/`range()`.**
-
-### Timestamps
-**All timestamps are UTC. Use TIMESTAMPTZ type, never bare TIMESTAMP.**
-
-### Story Lifecycle
-- **Active:** Display prominently (0-72 hours since last_updated_at)
-- **Closed:** Archived from main view (72+ hours)
-- **Archived:** Cold storage (90+ days, future feature)
-
-### Deduplication Strategy
-**Articles:** Composite unique on `(url_hash, published_date)`
-- Same URL on different days = allowed
-- Same URL same day = duplicate, upserted
-
-**Stories:** Unique on `story_hash` (hash of primary_headline)
-- Prevents duplicate story creation
-- Allows story reopening if new articles match
-
-### Category Mapping
-UI labels → Database enum values: see the mapping in `scripts/enrichment/enrich-stories-inline.js` (11 categories, 'Corruption & Scandals' → 'corruption_scandals' style).
-
-### RSS Feed Compliance Rules
-**IMPORTANT:** Every RSS feed MUST have a `feed_compliance_rules` row (5K char limit, excerpts only). SQL template and mechanics: `/docs/database/database-schema.md` → `feed_compliance_rules`.
-
-## MCP Tools Available
-
-**Supabase TEST Database:** Full query access via `mcp__supabase-test__postgrestRequest`
-- Use for: Data exploration, verification, ad-hoc queries
-- Example: `GET /stories?select=count` or use `sqlToRest` for SQL conversion
-
-**Azure DevOps Integration:** Direct work item operations
-- **Use `/ado` command** for all work item operations
-- See `/docs/guides/ado-workflow.md` for states, types, and workflow
-- **If ADO MCP reports "PAT expired" but the PAT is new — STOP.** Read `/docs/guides/mcp-pat-troubleshooting.md` FIRST. The MCP token lives in `~/.claude.json`, NOT `settings.json`. Updating settings files does nothing. Don't waste time on `/mcp reconnect` or restarts until you've run the 30-second diagnostic in that doc.
-
-**Memory MCP (Knowledge Graph):** 3-tier knowledge graph. **Full rules live in `docs/memory-policy.md`** — this is a summary, don't duplicate the policy here.
-- **`memory-global`** — identity, preferences, cross-project context. Shared across ALL projects. Always read.
-- **`memory-project` (HOT)** — active work, conventions, pointers, reusable gotchas. Always read. Keep small.
-- **`memory-deep` (archive)** — closed-work history. **Search only** (`search_nodes`/`open_nodes`), NEVER bulk-loaded.
-- **Session start:** read Global + HOT only; search DEEP on demand
-- **Session end:** `/end-work` does append + curate (back up first — files are gitignored)
-- **STORE:** durable facts, decisions + WHY, gotchas, pointers (ADO#, doc path, commit)
-- **NEVER STORE:** status (→ADO), metrics/spend/counts (→Supabase), narrative (→handoffs), anything in git/code/CLAUDE.md
-- **Built-in auto-memory is DISABLED** — use ONLY the MCP knowledge graph servers
-- Storage: `C:\Users\Josh\.claude-memory\{global,ttracker,ttracker-archive}\`
-
-**Handoff Docs (`/docs/handoffs/`):** Full narrative context for session continuity
-- **ALWAYS create a handoff doc** at end of every non-trivial session via `/end-work`
-- **Purpose:** Complete story — what was done, why, what was reviewed, gotchas, verification steps
-- **Memory vs Handoff:** Memory = "migration 089 not applied yet" (fast recall). Handoff = "here's the full v2 implementation, both code reviews, and exactly how to verify it" (onboarding).
-- **Naming:** `YYYY-MM-DD-ado-NNN-short-description.md`
-
-## Tech Stack
-
-- **Backend:** Supabase (PostgreSQL + Edge Functions)
-- **Frontend:** Vite + React + TypeScript (Tailwind CSS). Admin dashboard (`admin.html`) is standalone vanilla JS.
-- **AI:** Claude cloud agents (Stories/SCOTUS/EO/Pardons enrichment — all editorial copy); OpenAI GPT-4o-mini (article entity extraction only, inline in RSS tracker). Legacy GPT story enrichment is OFF (`ENABLE_LEGACY_STORY_ENRICHMENT`, ADO-528).
-- **RSS Parsing:** rss-parser npm package
-- **Deployment:** Netlify (static site + branch deploys)
-- **Automation:** GitHub Actions (scheduled jobs)
-
-**High-level architecture + data flow:** `docs/ARCHITECTURE.md` · **Why decisions were made:** `docs/decisions/` (ADRs) · **Doc index:** `docs/README.md`
-
-## ADO Workflow
-
-**ADO is the source of truth for status.** Update it every session.
-
-**Project:** TTracker (`https://dev.azure.com/AJWolfe92/TTracker`)
-
-**States:** `New → Todo → Active → Testing → Ready for Prod → Closed`
-
-**Quick Rules:**
-| If the work is... | Create a... |
-|-------------------|-------------|
-| Major product area | Epic |
-| Any dev work (1 session) | User Story |
-| Something broken | Bug |
-
-**Use `/ado` command** for all operations. See `/docs/guides/ado-workflow.md` for full workflow details.
-
-**Story Sizing:** 1 Story = 1 Claude Code session (code → review → test → deploy → done)
-
-**Where things go:**
-- Status/progress → ADO ticket state
-- Blockers/issues → ADO ticket comments
-- Plan link → ADO ticket description
-- Implementation details → Plan doc (if exists)
-
-## Common Tasks
-
-### Adding RSS Feeds
-Insert into `feed_registry` (see `/docs/database/database-schema.md` for columns), **and always add the required `feed_compliance_rules` row** (SQL template in that same doc).
-
-### Manual Article Submission
-POST a `{"url": ...}` body to the `articles-manual` edge function with the anon key (see `supabase/functions/articles-manual/`).
-
-### Trigger RSS Fetch (TEST Environment)
-Use the GitHub Actions workflow. See `docs/guides/triggering-rss-tracker-test.md` for full details.
-
-```bash
-# Correct method - triggers the inline RSS tracker workflow
-gh workflow run "RSS Tracker - TEST" --ref test
-
-# Monitor the run
-gh run watch
-
-# Or view at: https://github.com/AJWolfe18/TTracker/actions/workflows/rss-tracker-test.yml
-```
-
-### Fetch SCOTUS Cases (CourtListener API)
-Use the `scotus-fetch` skill (`.claude/skills/scotus-fetch/SKILL.md`) — commands, dry-run/resume flags, and gotchas (`is_public` default, sync state, rate limits).
-**Note:** the SCOTUS pipeline is LIVE (PROD `scotus-tracker.yml` fetches daily; the Claude SCOTUS routine enriches on weekdays). Only the local `/scotus-fetch` and `/scotus-review` helper skills may be switched off via `skillOverrides` in `.claude/settings.local.json`, which says nothing about whether SCOTUS work is active.
-
-## Feature-Dev Plugin Usage
-
-When starting work on:
-- New frontend components or pages
-- Database schema additions
-- Multi-file architectural changes
-- Features spanning 3+ files
-
-Use `/feature-dev` for structured development workflow with specialist agents:
-- `code-explorer` - Analyzes codebase patterns
-- `code-architect` - Designs feature architecture
-- `code-reviewer` - Validates code quality
-
-**Skip for:** bug fixes, single-file changes, ADO updates, RSS feed additions.
-
-## Troubleshooting
-
-See `docs/common-issues.md` → "RSS Pipeline Quick Checks" (feed not processing, duplicate articles, missing enrichment).
-
----
-
-**Last Updated:** 2026-08-06
-**Maintained by:** Josh + Claude Code
-**For Support:** See `/docs/PROJECT_INSTRUCTIONS.md`
+Run `/end-work`. It saves memory, reviews, tests, pushes, updates ADO and writes the handoff in `docs/handoffs/`
+(`YYYY-MM-DD-ado-NNN-short-description.md`). If schema, architecture or a pattern changed, update its doc too.

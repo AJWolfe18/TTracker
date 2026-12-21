@@ -4,7 +4,7 @@
 
 ## Read (cheap, egress-aware)
 - MCP: `mcp__supabase-test__postgrestRequest`. Always `select=id,field1,field2` (never `select=*`) and add `limit=10` for exploration.
-- **Never** select `embedding` (6KB/row) or `content` (5KB+/row) unless computing similarity — egress costs real money (5GB/mo free, then $0.09/GB).
+- **Never** select `embedding` (6KB/row) or `content` (5KB+/row) unless computing similarity — egress costs real money (250 GB/month included on Supabase Pro, then $0.09/GB).
 
 ## Write — one row / ad hoc
 - TEST: MCP `postgrestRequest` with PATCH/POST.

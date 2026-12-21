@@ -1,6 +1,6 @@
 # TrumpyTracker
 
-> AI-powered political accountability tracker: RSS feeds → clustered Stories → AI summaries, plus SCOTUS, Executive Orders, and Pardons trackers. Node.js/JavaScript + Supabase (Postgres + Edge Functions) + Vanilla/React frontend on Netlify.
+> AI-powered political accountability tracker: RSS feeds → clustered Stories → AI summaries, plus SCOTUS, Executive Orders, and Pardons trackers. Node.js/JavaScript + Supabase (Postgres + Edge Functions) + React frontend on Netlify.
 
 ## Start
 - [Project rules & workflow](CLAUDE.md): branching, budget, MCP tools, anti-patterns — read first
@@ -21,6 +21,6 @@
 
 ## Notes for agents
 - Work on `test` branch; `main` is protected (PR-only). Never push origin main.
-- Budget < $50/month hard limit. State cost impact before proposing AI features.
+- Budget: $100/month hard limit. State cost impact before proposing AI features.
 - Minimize Supabase egress: never `select=*`, always `limit`, never fetch `embedding`/`content` unless required.
 - No Python in this repo — Node.js/JavaScript only.

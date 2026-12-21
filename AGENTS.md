@@ -6,7 +6,7 @@ This file configures OpenAI Codex code review for TrumpyTracker. Codex runs loca
 
 ### Project Context
 - **Project:** TrumpyTracker - AI-powered political accountability tracker
-- **Stack:** Node.js (ESM), Supabase (PostgreSQL), vanilla JS frontend, Netlify static hosting
+- **Stack:** Node.js (ESM), Supabase (PostgreSQL), Vite + React + TypeScript frontend in `src/` on Netlify. `public/admin.html` is a standalone page with no build step
 - **Budget:** <$100/month - flag any changes that increase API costs
 
 ### P0 (Blockers - Must Fix)
@@ -23,7 +23,7 @@ This file configures OpenAI Codex code review for TrumpyTracker. Codex runs loca
 - Missing CORS headers in Edge Functions
 - Missing `IF NOT EXISTS` in migrations
 - Missing `ON DELETE` behavior on foreign keys
-- Console.log statements in production code
+- `console.log` in committed code (scripts use `process.stdout.write`)
 - Unhandled promise rejections
 
 ### P2 (Nice to Have)

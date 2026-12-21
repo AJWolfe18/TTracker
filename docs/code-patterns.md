@@ -239,7 +239,7 @@ if (error) return <div>Error: {error}</div>;
 
 ## React Patterns (Reference)
 
-> **Note:** Current frontend is vanilla JS. These patterns are for reference if migrating to React.
+> **Note:** The site is a React + TypeScript app in `src/`. Check the existing hooks in `src/hooks/` first.
 
 ### Custom Hook for Data Fetching
 **Reusable hook pattern**
@@ -301,7 +301,7 @@ export function useStories() {
 
 ## TypeScript Types (Edge Functions)
 
-> **Note:** TypeScript is used in Edge Functions. Main frontend is vanilla JS.
+> **Note:** TypeScript is used in Edge Functions and in the React app (`src/`).
 
 ### Supabase Generated Types
 **Use generated types in Edge Functions**
@@ -362,7 +362,7 @@ supabase/functions/         # Edge Functions
 └── articles-manual/
 ```
 
-**Note:** This is a vanilla JS project, not React.
+**Note:** The site is React + TypeScript in `src/`. Only `public/admin.html` is a standalone page.
 **Created:** Project structure
 **Reference:** Repository root
 

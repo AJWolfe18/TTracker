@@ -51,7 +51,7 @@ Move a story to **Testing** when ALL of these are true:
 
 - [ ] Code committed and pushed to `test` branch
 - [ ] Acceptance criteria pass (you verified the feature works)
-- [ ] Code review completed (`Task(feature-dev:code-reviewer)`) - unless trivial change
+- [ ] Steps 1 to 5 of `CLAUDE.md`, "For TEST", are done (tests, reviews, push, TEST deploy)
 - [ ] Lint PROD References passes (automatic on push)
 - [ ] Deployed to test site (automatic via Netlify)
 

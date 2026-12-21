@@ -30,23 +30,14 @@ Settings → Branches → Add rule for `main`:
 
 ### Standard Development Flow
 
+**To TEST:** follow `CLAUDE.md`, "For TEST", steps 1 to 6. The order, the skip rule and the Codex round limits are defined
+there only.
+
+**To PROD:** follow `CLAUDE.md`, "For PROD". The commands:
+
 ```bash
-# 1. Always work on test branch (or feature branch from test)
-git checkout test
-
-# 2. Make changes; run local tests (unit, PGlite, npm run qa:smoke) - nothing shared yet
-
-# 3. Review BEFORE anything shared: in-session /code-review medium, then local Codex (npm run codex:review)
-#    (see section 3). Fix findings and re-review until clean.
-
-# 4. Only then commit and push to test, apply TEST migrations, deploy TEST edge functions
-git add <files>
-git commit -m "fix: description of change"
-git push origin test
-# → Auto-deploys to Netlify TEST site
-
-# 5. For PROD deployment: cherry-pick the reviewed commits, then create the PR
-git checkout -b deploy/feature-name main
+git fetch origin main
+git checkout -b deploy/feature-name origin/main
 git cherry-pick <commit-from-test>
 git push origin deploy/feature-name
 gh pr create --base main --title "feat: description"
@@ -66,11 +57,12 @@ Nothing reviews PRs on GitHub anymore:
 - GitHub `@codex review` comments and automatic Codex PR reviews were retired August 25, 2026. Do not comment `@codex review` on a PR.
 - The GPT API review workflow (`.github/workflows/ai-code-review.yml`) was deleted August 24, 2026.
 
-Review happens **before the change is pushed to `test`** (and so before any PR):
-1. **In-session two-pass review** by Claude Code: pattern compliance and bugs, then production readiness. State the level run (medium or higher for non-trivial work).
-2. **Local Codex** on the unpushed change: Claude writes a brief and runs `npm run codex:review -- <brief.md>` (the Codex desktop app's bundled CLI, Josh's login, read-only; Josh, November 28, 2026). Codex reads `AGENTS.md` at the repo root for the P0/P1/P2 rules.
+Review happens before the change is pushed to `test`, in steps 2 to 4 of `CLAUDE.md`, "For TEST". The two reviewers:
+- **`/code-review`** (Claude, in the session) follows `CLAUDE.md`, and `REVIEW.md` as it stands on `main`.
+- **Local Codex** (`npm run codex:review -- <brief.md>`: the Codex desktop app's bundled CLI, Josh's login, read-only)
+  follows `AGENTS.md` for the P0/P1/P2 rules.
 
-Fix P0 and P1 findings, re-run the review, and only then push to `test` and touch the TEST database or edge functions. A PR to `main` carries only reviewed commits.
+A PR to `main` carries only reviewed commits.
 
 **Why before `test` (November 7, 2026):** pushing first was left over from GitHub `@codex review`, which needed a pushed PR. Local Codex reviews unpushed code, and TEST's database, edge functions and Netlify site are shared, so an unreviewed push can break TEST (it broke ADO-547 story moves on November 7).
 
@@ -130,10 +122,11 @@ PR #4 - Frontend (ACTIVATES feature)
 | Item | Location |
 |------|----------|
 | Review guidelines (local Codex) | `AGENTS.md` (repo root) |
+| Review guidelines (`/code-review`) | `REVIEW.md` (repo root, read from `main`) |
 | PROD checklist | `docs/guides/prod-deployment-checklist.md` |
 | Test-only files to skip on cherry-pick | `.claude/test-only-paths.md` |
 
 ---
 
-**Last Updated:** 2026-10-04
+**Last Updated:** 2026-12-21
 **Related:** CLAUDE.md, `/docs/guides/security-checklist.md`

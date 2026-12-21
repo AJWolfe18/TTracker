@@ -33,7 +33,7 @@ cat "docs/handoffs/$(ls -t docs/handoffs/ | head -1)"
 **Essential docs to scan:**
 - `/docs/code-patterns.md` - Common patterns (pagination, timestamps, error handling)
 - `/docs/common-issues.md` - Recent bugs and solutions (check last 5 entries)
-- `/CLAUDE.md` - Full project context (start with TLDR section)
+- `/CLAUDE.md` - Project rules and workflow
 
 ---
 
@@ -168,7 +168,7 @@ bash scripts/check-code-review.sh
 
 **Break Glass Scenarios:**
 - RSS pipeline frozen → Check `/docs/guides/troubleshooting/BREAK_GLASS_RSS_FIX.md`
-- Budget exceeded → See Budget Enforcement section in CLAUDE.md
+- Budget exceeded → See `/docs/guides/budget-enforcement.md`
 - Pipeline skipped work → admin dashboard Failures tab (`pipeline_skips`)
 
 **Next Steps:** Read full `/CLAUDE.md` for complete context and architecture details.

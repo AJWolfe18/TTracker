@@ -4,10 +4,10 @@ Hard limits and the "always state cost implications" rule live in `CLAUDE.md`. T
 
 ## Cost per Operation
 - Story enrichment: ~$0.003/story (GPT-4o-mini)
-- AI code review: $0.30-$1.00/PR (GPT-4o)
+- Code review: $0 (local, on the Claude and ChatGPT subscriptions)
 - Article scraping: Free (no API costs)
-- Database queries: Free (within Supabase free tier)
-- **Re-cluster job (1800 articles):** ~5-7GB egress ($0.18-0.63 overage)
+- Database queries: free within the 250 GB/month of data transfer on Supabase Pro ($25/month), then $0.09/GB
+- **Re-cluster job (1800 articles):** ~5-7GB egress (2-3% of the monthly allowance)
 - **MCP query (articles with content):** ~5KB per row
 - **MCP query (articles with embeddings):** ~6KB per row
 

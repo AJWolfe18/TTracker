@@ -1,6 +1,6 @@
 ---
 name: ado
-description: Query, create, update, search, or link Azure DevOps (ADO) work items for TTracker. Use whenever the user references an ADO/work-item number, asks to check/create/update/search ADO, or a ticket state change is needed. Reads AND writes go via the REST + jq / JSON Patch shortcuts in the main session, with no subagent (Agent and Task are denied in .claude/settings.json). Never call the ADO MCP tools directly for a single item - they return 20-30K token dumps.
+description: Query, create, update, search, or link Azure DevOps (ADO) work items for TTracker. Use whenever the user references an ADO/work-item number, asks to check/create/update/search ADO, or a ticket state change is needed. Reads AND writes go via the REST + jq / JSON Patch shortcuts in the main session, with no subagent. Never call the ADO MCP tools directly for a single item - they return 20-30K token dumps.
 ---
 
 # Azure DevOps Integration Skill
@@ -97,106 +97,9 @@ Do ADO work without paying for raw API dumps. The ADO MCP tools return 20-30K to
 **Route by operation type (cheapest first):**
 - **Reads (get status / full card):** use the REST + jq shortcut below — no subagent, ~0.5-2K tokens
 - **Writes (create / update / transition / comment):** use the REST WRITE SHORTCUT below — no
-  subagent, ~0.1-0.5K tokens. (Updated September 20, 2026: the old rule sent writes to a subagent,
-  which costs ~45K tokens of startup for a write that is one curl call.)
-- **Subagents are OFF in this project:** `Agent` and `Task` are in the deny list of
-  `.claude/settings.json` (Josh, August 9, 2026), so the tool does not exist in a session. The
-  subagent template below is LEGACY: use it only if Josh re-enables agents AND the job is a bulk one
-  (dozens of items), and say the token tradeoff first.
+  subagent, ~0.1-0.5K tokens. (A subagent costs ~45K tokens of startup for a write that is one curl call.)
 
-**LEGACY (agents re-enabled only):** launch a **Task tool (general-purpose subagent)** with the ADO operation. The subagent will:
-
-1. Execute the ADO operation using MCP tools
-2. Process the full response internally (absorbing the 20-30K tokens)
-3. Return only a concise summary to main conversation
-
-### Subagent Prompt Template (LEGACY - see above)
-
-```
-Execute ADO operation: [DESCRIBE WHAT USER WANTS]
-
-**USE THESE VALUES DIRECTLY (already known):**
-- Project: TTracker
-
-**MCP Tools:**
-- mcp__azure-devops__wit_get_work_item(project, id) - Get single work item
-- mcp__azure-devops__wit_get_work_items_batch_by_ids(project, ids) - Get multiple items
-- mcp__azure-devops__wit_create_work_item(project, workItemType, fields) - Create item
-- mcp__azure-devops__wit_update_work_item(id, updates) - Update item
-- mcp__azure-devops__search_workitem(searchText, project) - Search items
-- mcp__azure-devops__wit_my_work_items(project) - Get my items
-- mcp__azure-devops__wit_work_items_link(project, updates) - Link items
-
-**Example - Query work item:**
-mcp__azure-devops__wit_get_work_item(project="TTracker", id=123)
-
-**IMPORTANT — HTML FORMATTING FOR RICH TEXT FIELDS:**
-ADO Description and Acceptance Criteria fields are rich text (HTML). NEVER write plain text or markdown — always use HTML tags. Examples:
-- Paragraphs: `<p>Text here</p>`
-- Bold: `<b>Bold text</b>`
-- Bullet lists: `<ul><li>Item 1</li><li>Item 2</li></ul>`
-- Numbered lists: `<ol><li>Step 1</li><li>Step 2</li></ol>`
-- Line breaks: `<br>`
-- Headers: `<h3>Section</h3>`
-- Links: `<a href="url">text</a>`
-
-**Example - Create User Story:**
-mcp__azure-devops__wit_create_work_item(
-  project="TTracker",
-  workItemType="User Story",
-  fields=[
-    {"name": "System.Title", "value": "Feature title here"},
-    {"name": "System.Description", "value": "<p>Description here with <b>formatting</b>.</p><ul><li>Key point 1</li><li>Key point 2</li></ul>"},
-    {"name": "System.Tags", "value": "jira:TTRC-XXX"}
-  ]
-)
-
-**Example - Acceptance Criteria (ALWAYS use HTML checklist format):**
-mcp__azure-devops__wit_update_work_item(
-  id=123,
-  updates=[
-    {"path": "/fields/Microsoft.VSTS.Common.AcceptanceCriteria", "value": "<ul><li>AC 1: Feature does X</li><li>AC 2: Edge case Y is handled</li><li>AC 3: Tests pass</li></ul>"}
-  ]
-)
-
-**Example - Update work item:**
-mcp__azure-devops__wit_update_work_item(
-  id=123,
-  updates=[
-    {"path": "/fields/System.Description", "value": "New description"}
-  ]
-)
-
-**STATE WORKFLOW (use correct state!):**
-New → Todo → Active → Review → Testing → Ready for Prod → Closed
-
-- Testing = deployed to TEST, being verified
-- Ready for Prod = verified on TEST, awaiting PROD
-- Closed = deployed to PROD, done
-- Don't use "Resolved" for stories - use "Closed"
-
-**Example - Search:**
-mcp__azure-devops__search_workitem(searchText="clustering", project=["TTracker"])
-
-Return ONLY a summary in this format:
-[ADO #ID]: [Title]
-Type: [Epic/User Story/Bug/Task] | State: [New/Active/Closed]
-Tags: [tags if any]
-[Action taken or key finding]
-
-Do NOT return full descriptions, field dumps, or raw API responses.
-```
-
-**EXCEPTION — detail mode:** If the request says "details", "full", or the ticket
-content is needed to implement work, return ALL human-relevant content cleaned of
-API noise: full description + acceptance criteria (as markdown, not HTML),
-comments containing decisions/requirements/blockers, and linked item IDs+titles.
-Still omit raw JSON, field IDs, user objects, and revision history — that's the
-bulk of the payload. If cleaned content exceeds ~3K tokens, write it to the
-scratchpad and return the file path plus a summary.
-
-**DETAIL-MODE SHORTCUT (no subagent needed):** For full-card pulls, main Claude
-can skip the subagent entirely and hit the ADO REST API with jq filtering — the
+**READ SHORTCUT:** hit the ADO REST API with jq filtering — the
 JSON noise is discarded in the shell pipe before it enters context (~0.5-2K
 tokens for a full card):
 
@@ -235,7 +138,7 @@ curl -s -u ":$PAT" "$ADO_ORG/TTracker/_apis/wit/workitems/<ID>?api-version=7.1" 
 Add `/comments` endpoint (`.../workitems/<ID>/comments?api-version=7.1-preview`)
 when decision history matters.
 
-**WRITE SHORTCUT (no subagent; verified September 20, 2026 on ADO-586, 587, 588):** the same
+**WRITE SHORTCUT (verified September 20, 2026 on ADO-586, 587, 588):** the same
 REST route handles every write with a JSON Patch body. Filter the response with jq so only the id and
 state come back (~0.1-0.5K tokens per write). Reuse `ado_pat` from the block above.
 
@@ -253,6 +156,25 @@ curl -s -u ":$PAT" -X POST -H "Content-Type: application/json-patch+json" \
   "$ADO_ORG/TTracker/_apis/wit/workitems/\$Bug?api-version=7.1" | jq -c '{id, message}'
 ```
 
+```bash
+# Link to a parent (a child link uses System.LinkTypes.Hierarchy-Forward)
+curl -s -u ":$PAT" -X PATCH -H "Content-Type: application/json-patch+json" \
+  -d "[{\"op\":\"add\",\"path\":\"/relations/-\",\"value\":{\"rel\":\"System.LinkTypes.Hierarchy-Reverse\",\"url\":\"$ADO_ORG/_apis/wit/workItems/<PARENT_ID>\"}}]" \
+  "$ADO_ORG/TTracker/_apis/wit/workitems/<ID>?api-version=7.1" | jq -c '{id, message}'
+```
+
+**SEARCH SHORTCUT:** a WIQL query returns ids only; a second call gets their titles.
+
+```bash
+IDS=$(curl -s -u ":$PAT" -X POST -H "Content-Type: application/json" \
+  -d '{"query":"SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '"'TTracker'"' AND [System.Title] CONTAINS '"'clustering'"' AND [System.State] <> '"'Closed'"'"}' \
+  "$ADO_ORG/TTracker/_apis/wit/wiql?api-version=7.1&\$top=20" | jq -r '[.workItems[].id] | join(",")')
+[ -n "$IDS" ] && curl -s -u ":$PAT" "$ADO_ORG/_apis/wit/workitems?ids=$IDS&fields=System.Title,System.State&api-version=7.1" \
+  | jq -r '.value[] | "\(.id) [\(.fields["System.State"])] \(.fields["System.Title"])"'
+```
+
+For tags use `[System.Tags] CONTAINS 'x'`.
+
 Write gotchas:
 - A long or HTML body goes in a file (`cat > "$TEMP/x.json" <<'EOF'` with a QUOTED heredoc) and is sent
   with `--data-binary "@file"`. Inline `-d` breaks on apostrophes and backticks.
@@ -262,7 +184,8 @@ Write gotchas:
 - Bugs: the body field is `/fields/Microsoft.VSTS.TCM.ReproSteps`, not `System.Description`. Bugs also
   use New / Active / Resolved / Closed only (see the state note above).
 - A new item is created in `New`; move it with a second PATCH.
-- HTML formatting rules (below) apply to Description, ReproSteps, Acceptance Criteria and History.
+- Description, ReproSteps, Acceptance Criteria and History are rich text: write HTML (`<p>`, `<b>`, `<ul><li>`,
+  `<h3>`, `<a href>`), never plain text or markdown. Acceptance criteria are a `<ul>` list.
 - Dates in card text are written out (September 20, 2026), never ISO.
 
 
@@ -318,18 +241,6 @@ For operations involving many items (export, batch create, batch update):
 2. Print only the count/summary.
 3. Batch writes: loop the WRITE SHORTCUT over the ids, printing one `{id, state, message}` line each.
 
-LEGACY bulk export prompt (agents re-enabled only):
-```
-Export ALL work items from TTracker project to scripts/ado-export.json.
-
-For each item extract:
-- id, title, type, state, tags, description (first 200 chars), parentId
-
-Use mcp__azure-devops__search_workitem with project=["TTracker"] and top=1000.
-Save results to file using mcp__filesystem__write_file.
-Return only: "Exported X items to scripts/ado-export.json"
-```
-
 ---
 
 ## Context Cost (measured September 20, 2026)
@@ -339,4 +250,3 @@ Return only: "Exported X items to scripts/ado-export.json"
 | ADO MCP tool called directly | 20-30K per work item - never do this |
 | REST + jq read (full card) | ~0.5-2K |
 | REST JSON Patch write | ~0.1-0.5K |
-| Subagent (legacy) | ~100 in the main session, but ~45K of startup per agent on the usage limit, and nothing if the agent dies |
