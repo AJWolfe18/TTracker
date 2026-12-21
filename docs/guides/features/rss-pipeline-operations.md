@@ -12,7 +12,7 @@ One GitHub Actions job: `.github/workflows/rss-tracker-prod.yml` on `main` (PROD
 - **Fetch.** Up to 30 active feeds, oldest fetch first, plus up to 5 broken feeds that are due their once-a-day retry (`scripts/rss/feed-health.js`). `scripts/rss/fetch_feed.js` stores the new articles.
 - **Embed.** Up to 100 articles that have no embedding yet, newest first (OpenAI). Skipped for the rest of the day once today's `budgets.spent_usd` reaches $5.
 - **Entity extraction.** Entities and a topic slug for up to 50 articles (GPT-4o-mini). Skipped for the rest of the day once today's `budgets.spent_usd` reaches $5.
-- **Cluster.** Each new article joins a matching story or starts one (`scripts/rss/hybrid-clustering.js`). An article the tag step has not reached yet waits for the next run (`clustering` / `awaiting_tags` in the Failures tab). How matching works: [docs/architecture/clustering-scoring.md](../../architecture/clustering-scoring.md).
+- **Cluster.** Each new article joins a matching story or starts one (`scripts/rss/hybrid-clustering.js`). How matching works: [docs/architecture/clustering-scoring.md](../../architecture/clustering-scoring.md).
 - **Run stats.** One row in `admin.run_stats`.
 
 Story summaries are not written here. The Claude Stories agent enriches new stories on its own schedule; the old GPT path only runs when the repository variable `ENABLE_LEGACY_STORY_ENRICHMENT` is `true`.
@@ -44,7 +44,7 @@ Use this one search for every run, green or red. The exact wording of log lines 
 What the hits usually mean:
 - **A feed failed:** its `failure_count` went up; the rest of the run goes on. After 5 failures in a row it is retried once a day (section 4).
 - **Runtime limit:** embedding and entity extraction each stop early to leave time for clustering, and the run itself stops starting new work at 4 minutes (then logged as `partial_success`). Either way the next run picks up the rest.
-- **Fatal OpenAI error:** the key or billing is broken and the run fails. No credits posts its own Discord alert ("OpenAI is out of credits"): add credits and the next run continues. Anything else posts the general failure alert: check the `OPENAI_API_KEY` secret and the OpenAI account.
+- **Fatal OpenAI error:** the key or billing is broken and the run fails. No credits posts its own Discord alert ("OpenAI is out of credits"): add credits and the next run continues. After a long outage, tag the backlog first: a run embeds up to 100 articles but tags at most 50, and the rest would be grouped untagged (how it was done: `docs/handoffs/2026-12-21-ado-658-workflow-cleanup-and-rss-outage.md`; ADO-664 is meant to remove this step). Anything else posts the general failure alert: check the `OPENAI_API_KEY` secret and the OpenAI account.
 - **Budget:** today's `budgets.spent_usd` reached $5, so embeddings and entity extraction were skipped (section 3).
 - **Disabled:** the `RSS_TRACKER_RUN_ENABLED` kill switch in the workflow file is off, so step 1 did nothing.
 - **ANN block:** one line per article with how long the similarity search took. With migration 140 (ADO-635) that is a few ms. The time includes the network, so one slow line means little; hundreds of ms on most articles is worth checking against ADO-635. An ANN block *error* means the search failed, and the article still clustered on its other checks.

@@ -45,7 +45,6 @@ export const REASONS = Object.freeze({
   SPEND_NOT_RECORDED:    'spend_not_recorded',    // news job: today's OpenAI spend could not be read, saved or priced, so `budgets` understates it (ADO-662)
   PHASE_FAILED:          'phase_failed',          // news job: a whole phase (embeddings, tags, clustering) could not do its work this run (ADO-662)
   TIME_LIMIT:            'time_limit',            // news job: a phase used up its share of the 4 minutes; the next run continues (ADO-662)
-  AWAITING_TAGS:         'awaiting_tags',         // news job: articles not grouped yet because the tag step has not reached them; the next run continues (ADO-663)
   FRESHNESS_FILTER:      'freshness_filter',      // article outside freshness window
   NO_ARTICLES:           'no_articles',           // story/entity aggregation had zero articles linked
   NO_ENTITIES:           'no_entities',           // entity aggregation found no entities

@@ -19,8 +19,10 @@ import { runOncePerDay, PROBLEM_ALERTS } from '../lib/daily-check-claim.js';
 
 const BILLING_PAGE = 'https://platform.openai.com/settings/organization/billing/overview';
 const WAITING_WINDOW_DAYS = 30;
+// The news job tags at most this many articles a run but embeds more, so a bigger backlog is grouped partly untagged
+const TAGGED_PER_RUN = 50;
 
-/** How many saved articles are in no story yet, as text for the alert. Never throws. */
+/** How many saved articles are in no story yet, or null when that cannot be read. Never throws. */
 async function waitingArticles(supabase, now) {
   const since = new Date(now - WAITING_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
   try {
@@ -30,11 +32,23 @@ async function waitingArticles(supabase, now) {
       .is('article_story', null)
       .gte('created_at', since);
     if (error || count === null) throw new Error(error?.message || 'no count');
-    return count === 1 ? '1 article is' : `${count} articles are`;
+    return count;
   } catch (err) {
     process.stdout.write(`[openai-credits] could not count the waiting articles: ${err.message}\n`);
-    return 'New articles (the number could not be read) are';
+    return null;
   }
+}
+
+function alertText(waiting) {
+  const saved = waiting === null ? 'New articles (the number could not be read) are' : waiting === 1 ? '1 article is' : `${waiting} articles are`;
+  const next = waiting !== null && waiting <= TAGGED_PER_RUN
+    ? 'Nothing else is needed: the job runs every 2 hours and picks up where it stopped.'
+    : `**Before you add credits:** if more than ${TAGGED_PER_RUN} articles are waiting, ask Claude to pause the schedule and tag the backlog, or some stories will split into duplicates.`;
+  return [
+    `The news job stopped because the OpenAI account has no credits left, or reached its spending limit. ${saved} saved and waiting.`,
+    `**To fix it:** add credits at ${BILLING_PAGE}`,
+    `${next} Until it is fixed this alert repeats once a day.`,
+  ].join('\n\n');
 }
 
 /**
@@ -47,11 +61,7 @@ export async function alertOutOfCredits({ supabase, env = process.env, now = Dat
     { supabase, check: PROBLEM_ALERTS.OPENAI_CREDITS, env, now, log },
     async () => post({
       title: 'OpenAI is out of credits: no new stories until it is topped up',
-      description: [
-        `The news job stopped because the OpenAI account has no credits left, or reached its spending limit. ${await waitingArticles(supabase, now)} saved and waiting.`,
-        `**To fix it:** add credits at ${BILLING_PAGE}`,
-        'Nothing else is needed: the job runs every 2 hours and picks up where it stopped. Until then this alert repeats once a day.',
-      ].join('\n\n'),
+      description: alertText(await waitingArticles(supabase, now)),
       color: COLORS.error,
     }, { env }),
     (delivered) => delivered,

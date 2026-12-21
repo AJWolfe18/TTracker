@@ -98,7 +98,6 @@ export class RSSTracker {
     };
 
     this.runStatus = 'success';
-    this.tagAttempted = new Set(); // articles the tag step handled in this run, whatever came of it
   }
 
   // ===================================================================
@@ -436,7 +435,6 @@ export class RSSTracker {
           break;
         }
         if (await this.budgetReached(PIPELINES.ENTITY_EXTRACTION, 'rss_entity_extraction')) break;
-        this.tagAttempted.add(article.id);
 
         const content = article.content || article.excerpt || '';
         const updateFields = {};
@@ -499,35 +497,6 @@ export class RSSTracker {
   // ===================================================================
 
   /**
-   * Articles the tag step has not reached yet wait for the next run (ADO-663): grouped without tags they
-   * miss the entity and topic signals, and split stories. It matters after an outage, when a run embeds more
-   * articles than it can tag. No topic slug means not reached: a new article starts with an empty entity
-   * list, so that list says nothing. One that was tried in this run and still has no slug goes ahead.
-   */
-  async holdUntagged(articles) {
-    const { data, error } = await this.supabase
-      .from('articles')
-      .select('id')
-      .in('id', articles.map((article) => article.id))
-      .is('topic_slug', null);
-    if (error) {
-      await this.recordProblem(PIPELINES.CLUSTERING, REASONS.PHASE_FAILED, 'rss_clustering', `could not check for untagged articles, so none were held back (${error.message})`);
-      return articles;
-    }
-    const untagged = new Set(data.map((article) => article.id).filter((id) => !this.tagAttempted.has(id)));
-    if (!untagged.size) return articles;
-    say(`[RSS] ${untagged.size} articles are not tagged yet and wait for the next run`);
-    await recordSkip(this.supabase, {
-      pipeline: PIPELINES.CLUSTERING,
-      reason: REASONS.AWAITING_TAGS,
-      entity_type: 'pipeline',
-      entity_id: 'rss_clustering',
-      metadata: { count: untagged.size }
-    });
-    return articles.filter((article) => !untagged.has(article.id));
-  }
-
-  /**
    * Cluster unclustered articles into stories using hybrid scoring.
    * TTRC-299: Now calls clusterArticle() directly for semantic clustering.
    * RPC only returns articles with embeddings (migration 042).
@@ -550,7 +519,7 @@ export class RSSTracker {
 
       // TTRC-299: Use hybrid clustering (validated in TTRC-236)
       // clusterArticle() is the single source of truth for all clustering decisions
-      for (const article of await this.holdUntagged(articles)) {
+      for (const article of articles) {
         // Runtime guard
         if (Date.now() - this.startTime > RUNTIME_LIMIT_MS) {
           console.log('⏱ Runtime limit reached, stopping clustering');

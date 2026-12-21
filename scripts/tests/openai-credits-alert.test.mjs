@@ -10,7 +10,7 @@ import path from 'node:path';
 import OpenAI from 'openai';
 import { isFatalOpenAIError, isOutOfCreditsError } from '../lib/openai-errors.js';
 import { alertOutOfCredits } from '../monitoring/alert-openai-credits.js';
-import { fakeDb, fakeOpenAI, chatAnswer, newsJob, skips } from './fixtures/news-job.mjs';
+import { fakeDb, fakeOpenAI, newsJob } from './fixtures/news-job.mjs';
 import { migration, pgliteOrSkip, testRunner } from './fixtures/pglite.mjs';
 
 const out = (s) => process.stdout.write(`${s}\n`);
@@ -94,6 +94,7 @@ await test('the next failed run posts: cause, fix and number of waiting articles
   assert.match(alert.title, /OpenAI is out of credits/);
   assert.match(alert.description, /7 articles are saved and waiting/);
   assert.match(alert.description, /https:\/\/platform\.openai\.com\/settings\/organization\/billing/);
+  assert.match(alert.description, /Nothing else is needed/);
   assert.doesNotMatch(alert.title + alert.description, /[—–]/);
 });
 
@@ -113,27 +114,17 @@ await test('the next day posts one reminder, even when the articles cannot be co
   assert.equal(await alertOutOfCredits(options), true);
   assert.equal(sent.length, 1);
   assert.match(sent[0].description, /the number could not be read/);
+  assert.match(sent[0].description, /Before you add credits/);
 });
 
-await test('after a top-up, articles the tag step has not reached are held back from grouping', async () => {
-  // as the database makes them: entities default to [], topic_slug to NULL
-  const articles = Array.from({ length: 60 }, (_, i) => ({ id: `a${i}`, title: `T${i}`, content: 'C', entities: [], topic_slug: null, created_at: new Date(Date.now() - i * 60_000).toISOString() }));
-  const db = fakeDb({ articles });
-  const job = newsJob(db, fakeOpenAI({
-    entities: () => chatAnswer('{"entities":[]}'),
-    slug: (text) => chatAnswer(text.startsWith('Title: T7\n') ? '???' : 'SOME-EVENT'), // T7 never gets a usable slug
-  }));
-  const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = (fn) => realSetTimeout(fn, 0); // skip the pause between articles
-  try { await job.extractArticleEntitiesPhase(); } finally { globalThis.setTimeout = realSetTimeout; }
-  const ready = await job.holdUntagged(articles.map(({ id }) => ({ id })));
-  assert.deepEqual(ready.map(({ id }) => id), articles.slice(0, 50).map(({ id }) => id));
-  assert.deepEqual(skips(db, 'awaiting_tags').map((row) => row.metadata), [{ count: 10 }]);
-
-  // a failed check must not stop the news: everything is grouped as before, and the run says so
-  const broken = newsJob(fakeDb({}, { fail: { articles: 'timeout' } }), fakeOpenAI());
-  assert.equal((await broken.holdUntagged([{ id: 'x' }])).length, 1);
-  assert.equal(skips(broken.supabase, 'phase_failed').length, 1);
+await test('a backlog bigger than one run can tag: the alert says to tag it before topping up', async () => {
+  const sent = [];
+  const articles = Array.from({ length: 51 }, (_, i) => ({ id: `a${i}`, created_at: new Date().toISOString() }));
+  const twoDaysOn = Date.now() + 48 * 60 * 60 * 1000;
+  await alertOutOfCredits({ supabase: fakeDb({ articles }, { rpc: claims }), now: twoDaysOn, env: { GITHUB_RUN_ID: 'backlog' }, log: () => {}, post: async (embed) => { sent.push(embed); return true; } });
+  assert.match(sent[0].description, /51 articles are saved and waiting/);
+  assert.match(sent[0].description, /Before you add credits/);
+  assert.doesNotMatch(sent[0].description, /Nothing else is needed/);
 });
 
 await test('workflows: the general alert is silenced only by a delivered credits alert with nothing else broken', () => {
