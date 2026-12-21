@@ -117,3 +117,5 @@ Migration scripts were deleted 2026-01-10. If similar one-time scripts are creat
   OpenAI outage: tagged 548 waiting articles before the RSS job grouped them. Already run; never deployed.
 - `scripts/maintenance/2026-12-21-ado-660-ames-dashes.sql` - one-time PROD fix: cleared the "---" district and sentence on
   pardon 178 (Stephen Michael Ames). Already run December 21, 2026; never deployed.
+- `scripts/maintenance/2026-12-21-ado-661-pardon-218-link.sql` - one-time PROD fix: warrant link for pardon 218 (Power
+  Performance Enterprises, renamed by DOJ). Already run December 21, 2026; never deployed.

@@ -626,7 +626,7 @@ The DOJ often lists a grant before it posts the warrant. Since ADO-661 the daily
 never changes a stored link or any other field. The share card date (`updated_at`) moves to that day
 (Josh, December 21, 2026), and the write-up is not redone. If the link never comes, compare the name
 with the DOJ page: rows match on DOJ's raw name plus date, so a grant DOJ renamed comes in as a new row
-and the old one stays without a link (row 218, renamed by DOJ to "Power Performance Enterprises, Inc").
+and the old one stays without a link (row 218, renamed to "Power Performance Enterprises, Inc", fixed by hand).
 
 ### Track Pardons fails with "DOJ fetch failed: 401"
 The DOJ sometimes refuses the page. The run tries once more after a minute (ADO-661); if that is refused
