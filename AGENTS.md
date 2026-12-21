@@ -14,7 +14,7 @@ This file configures OpenAI Codex code review for TrumpyTracker. Codex runs loca
 - Hardcoded API keys or credentials
 - Missing error handling on async operations
 - Breaking changes to existing functionality
-- Hardcoded PROD Supabase URLs in test code (except for detection purposes)
+- Hardcoded PROD Supabase URLs in test code. Tests import `PROD_REF` from `lib/env-validation.js` instead
 
 ### P1 (Should Fix)
 - Missing input validation
