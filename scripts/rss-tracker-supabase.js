@@ -206,7 +206,7 @@ export class RSSTracker {
 
   /** True when the day's spend is at the cap. Checked before each article, so no call is made past it. */
   async budgetReached(pipeline, phase) {
-    if (this.spend.unsavedCalls >= SAVE_SPEND_EVERY_CALLS) await this.spend.save(this.supabase); // a failure is retried, and reported by saveSpend
+    if (this.spend.unsavedCalls >= SAVE_SPEND_EVERY_CALLS) await this.spend.save(this.supabase); // saveSpend reports a failure
     if (!this.spend.atLimit()) return false;
     const spent = this.spend.spentTodayUsd;
     await this.recordProblem(pipeline, REASONS.BUDGET_EXCEEDED, phase,
@@ -218,10 +218,11 @@ export class RSSTracker {
   /** Saves the run's spend at the end, and says so when part of it is missing from `budgets`. */
   async saveSpend() {
     const { usd, calls, unpriced } = this.spend.run;
-    const error = await this.spend.save(this.supabase);
+    await this.spend.save(this.supabase);
+    const { failed } = this.spend;
     this.stats.openai_calls = calls;
     say(`[RSS] OpenAI spend this run: $${usd.toFixed(6)} in ${calls} calls`);
-    if (error) await this.reportSpendProblem('save', `${this.spend.unsavedCalls} OpenAI calls could not be saved to budgets (${error})`);
+    if (failed.calls) await this.reportSpendProblem('save', `${failed.calls} OpenAI calls ($${failed.usd.toFixed(6)}) may be missing from budgets (${failed.error})`);
     if (unpriced) await this.reportSpendProblem('price', `${unpriced} OpenAI calls have no known price (scripts/lib/openai-spend.js)`);
   }
 
@@ -775,7 +776,7 @@ export class RSSTracker {
       // 3. Extract entities from articles (TTRC-298)
       // Must run BEFORE clustering so entity overlap scoring works
       await this.extractArticleEntitiesPhase();
-      await this.spend.save(this.supabase); // the last OpenAI call is done; if this fails, saveSpend tries again and reports it
+      await this.spend.save(this.supabase); // now, because clustering can run into the step timeout
 
       // 4. Cluster articles using hybrid scoring (TTRC-299)
       await this.clusterArticles();

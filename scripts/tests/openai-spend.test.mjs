@@ -40,7 +40,7 @@ await test('a run past midnight UTC books each day separately and starts the new
   assert.equal(spend.atLimit(), false);
   spend.record('text-embedding-ada-002', { prompt_tokens: 100 });
   const db = fakeDb();
-  assert.equal(await spend.save(db), null);
+  await spend.save(db);
   assert.deepEqual(db.rpcCalls.map(({ args }) => [args.p_day, args.p_calls]), [['2026-12-21', 1], ['2026-12-22', 1]]);
   near(spend.spentTodayUsd, 0.00001);
 });
@@ -104,20 +104,19 @@ await test('the cap stops the run midway, counting this run and what was spent b
   assert.equal(openai.calls.length, 2);
 });
 
-await test('a failed save is retried with the next one, and reported if it still fails', async () => {
-  let broken = true;
-  const db = fakeDb({ articles: [article('a')] }, { rpc: async () => ({ error: broken ? { message: 'no such function' } : null }) });
+await test('a failed save is reported, never sent twice, and still counts toward the cap', async () => {
+  const db = fakeDb({ articles: [article('a')] }, { rpc: async () => { throw new Error('connection lost after the commit'); } });
   const job = newsJob(db, fakeOpenAI());
   await job.loadSpend();
   await job.enrichArticles();
-  assert.equal(await job.spend.save(db), 'no such function');
+  await job.spend.save(db);
   await job.saveSpend();
+  assert.equal(db.rpcCalls.length, 1);
+  near(job.spend.spentTodayUsd, 0.00005);
   assert.equal(job.runStatus, 'partial_success');
-  assert.equal(skips(db, 'spend_not_recorded')[0].metadata.stage, 'save');
-  broken = false;
-  assert.equal(await job.spend.save(db), null);
-  assert.equal(db.rpcCalls.at(-1).args.p_calls, 1);
-  assert.equal(job.spend.unsavedCalls, 0);
+  const [{ metadata }] = skips(db, 'spend_not_recorded');
+  assert.equal(metadata.stage, 'save');
+  assert.match(metadata.message, /^1 OpenAI calls \(\$0\.000050\) may be missing from budgets \(connection lost/);
 });
 
 await test('spend that cannot be read or priced is reported, and the news still runs', async () => {
@@ -143,8 +142,9 @@ if (PGlite) {
     const spend = new OpenAISpend({ limitUsd: 5 });
     for (let i = 0; i < 3; i++) {
       spend.record('gpt-4o-mini', { prompt_tokens: 1000, completion_tokens: 100 });
-      assert.equal(await spend.save(db), null);
+      await spend.save(db);
     }
+    assert.equal(spend.failed.calls, 0);
     const { rows } = await pg.query('select spent_usd, openai_calls from budgets');
     assert.deepEqual(rows, [{ spent_usd: '0.000630', openai_calls: 3 }]);
   });

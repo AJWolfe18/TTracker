@@ -3,7 +3,9 @@
  *
  * meterOpenAI() wraps the client, so every call is counted, whatever the caller does with the answer.
  * The amounts are kept in memory and saved to `budgets` in batches (save), because one database write
- * per call would slow a job that has 4 minutes. A failed save keeps its amounts for the next one.
+ * per call would slow a job that has 4 minutes. A failed save is not tried again: the database may have
+ * booked it and only the answer got lost, and a second try would count it twice. It is reported instead
+ * (failed), and still counts toward the cap in this run.
  *
  *   const spend = new OpenAISpend({ limitUsd: 5 });
  *   const openai = meterOpenAI(new OpenAI(), spend);
@@ -39,6 +41,7 @@ export class OpenAISpend {
     this.savedUsd = 0;        // today's total in the database, as far as this run knows
     this.unsaved = new Map(); // day -> { usd, calls }
     this.run = { usd: 0, calls: 0, unpriced: 0 };
+    this.failed = { usd: 0, calls: 0, error: null }; // batches that may be missing from the database
   }
 
   /** Counts one answered call. */
@@ -83,19 +86,19 @@ export class OpenAISpend {
     }
   }
 
-  /** Adds the unsaved amounts to `budgets`. Returns an error message, or null. */
+  /** Adds the unsaved amounts to `budgets`. Never throws: what may be missing is added to `failed`. */
   async save(supabase) {
-    for (const [day, { usd, calls }] of [...this.unsaved]) {
+    const batches = [...this.unsaved];
+    this.unsaved.clear();
+    for (const [day, { usd, calls }] of batches) {
+      if (day === this.day) this.savedUsd += usd;
       try {
         const { error } = await supabase.rpc('increment_budget', { p_day: day, p_cost: usd, p_calls: calls });
-        if (error) return error.message;
+        if (error) throw new Error(error.message);
       } catch (err) {
-        return err.message;
+        this.failed = { usd: this.failed.usd + usd, calls: this.failed.calls + calls, error: err.message };
       }
-      this.unsaved.delete(day);
-      if (day === this.day) this.savedUsd += usd;
     }
-    return null;
   }
 
   // A run can cross midnight UTC: the new day starts at zero.
