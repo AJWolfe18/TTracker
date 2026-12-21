@@ -115,3 +115,5 @@ Migration scripts were deleted 2026-01-10. If similar one-time scripts are creat
   failure_count reset; new URLs for Time, Politico Top, Reason). Guarded exact-row block. Run by hand on PROD; never deployed.
 - `scripts/maintenance/2026-12-21-tag-unclustered-backlog.mjs` - one-time PROD catch-up after the December 16-21
   OpenAI outage: tagged 548 waiting articles before the RSS job grouped them. Already run; never deployed.
+- `scripts/maintenance/2026-12-21-ado-660-ames-dashes.sql` - one-time PROD fix: cleared the "---" district and sentence on
+  pardon 178 (Stephen Michael Ames). Already run December 21, 2026; never deployed.
