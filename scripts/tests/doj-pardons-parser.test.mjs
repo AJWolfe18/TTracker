@@ -12,6 +12,9 @@
  * ADO-660: tests 23-26 pin headings with a descriptive word ("2 Posthumous Pardons")
  * and the two odd rows under it (fixture: the real December 2, 2026 section).
  *
+ * ADO-661: tests 27-31 pin filling in a warrant link DOJ posts later, and the one
+ * retry when DOJ answers 401.
+ *
  * Run: node scripts/tests/doj-pardons-parser.test.mjs
  */
 
@@ -25,6 +28,7 @@ import {
   resolveWarrantClemencyType,
   typeRowFromWarrant,
   insertPardons,
+  fetchDOJPage,
   MAX_WARRANT_HOLDS,
   ingestTripwires,
   stalenessVerdict,
@@ -348,7 +352,7 @@ await test('17. insertPardons flags a fallback row, holds an unreadable-warrant 
       const q = { filters: {} };
       q.select = () => q;
       q.eq = (col, val) => { q.filters[col] = val; return q; };
-      q.maybeSingle = async () => ({ data: existingKeys.has(q.filters.source_key) ? { id: 1 } : null, error: null });
+      q.maybeSingle = async () => ({ data: existingKeys.has(q.filters.source_key) ? { id: 1, primary_source_url: 'https://www.justice.gov/stored' } : null, error: null });
       q.limit = async () => ({ data: [], error: null }); // no earlier warrant holds
       q.insert = (row) => { writes[table].push(row); return q; };
       q.single = async () => ({ data: { id: nextId++ }, error: null });
@@ -655,6 +659,127 @@ await test('26. Tidying a name for display never changes its source_key, so rows
   const { pardons } = parseDOJHtml(page(`<h3>December 2, 2026 - 59 Pardons</h3><table><tbody>${personRow('Gordon W.&nbsp; Lindamood')}</tbody></table>`));
   assert.equal(pardons[0].recipient_name, 'Gordon W. Lindamood');
   assert.equal(pardons[0].source_key, '42d5b893f0ceff1d');
+});
+
+// ---------- ADO-661: warrant links DOJ posts later ----------
+
+const LINK = 'https://www.justice.gov/pardon/media/77/dl?inline';
+
+/** Supabase mock over an in-memory pardons table, with the filters insertPardons uses. */
+function tableSupabase(rows, { updateError = null, beforeUpdate = () => {} } = {}) {
+  const writes = { inserts: [], updates: [], skips: [] };
+  const supabase = {
+    from(table) {
+      const filters = [];
+      let patch = null;
+      const matches = () => rows.filter(r => filters.every(([col, val]) => r[col] === val));
+      const q = {
+        select: () => q,
+        eq: (col, val) => { filters.push([col, val]); return q; },
+        is: (col, val) => { filters.push([col, val]); return q; },
+        maybeSingle: async () => ({ data: matches()[0] ? { ...matches()[0] } : null, error: null }),
+        insert: (row) => { (table === 'pipeline_skips' ? writes.skips : writes.inserts).push(row); return q; },
+        single: async () => ({ data: { id: 999 }, error: null }),
+        update: (values) => { patch = values; return q; },
+        then: (resolve) => {
+          if (!patch) return resolve({ data: null, error: null });
+          if (updateError) return resolve({ data: null, error: updateError });
+          beforeUpdate(rows);
+          const hit = matches();
+          hit.forEach(r => Object.assign(r, patch));
+          writes.updates.push({ patch, ids: hit.map(r => r.id) });
+          return resolve({ data: hit.map(r => ({ id: r.id })), error: null });
+        },
+      };
+      return q;
+    },
+  };
+  return { supabase, writes };
+}
+
+const storedRow = (link) => ({ id: 180, recipient_name: 'Stored Name', source_system: 'doj_opa', source_key: 'k180', primary_source_url: link, summary_neutral: 'Written up' });
+const pageRow = (link) => ({ recipient_name: 'Page Name', pardon_date: '2026-12-02', clemency_type: 'pardon', source_system: 'doj_opa', source_key: 'k180', primary_source_url: link });
+
+await test('27. A stored row with an empty link gets the link DOJ now has, and nothing else changes', async () => {
+  const rows = [storedRow(null)];
+  const { supabase, writes } = tableSupabase(rows);
+  const stats = await insertPardons(supabase, [pageRow(LINK)]);
+  assert.equal(stats.links_added, 1);
+  assert.equal(stats.skipped_duplicate, 1);
+  assert.equal(stats.inserted, 0);
+  assert.deepEqual(rows, [storedRow(LINK)]);
+  assert.deepEqual(writes.updates, [{ patch: { primary_source_url: LINK }, ids: [180] }]);
+  assert.deepEqual(writes.inserts, []);
+  assert.deepEqual(ingestTripwires(stats), []);
+
+  const again = await insertPardons(supabase, [pageRow(LINK)]);
+  assert.equal(again.links_added, 0, 'the next run has nothing left to add');
+});
+
+await test('28. A stored link is never changed, also when it was saved between the read and the write', async () => {
+  const kept = 'https://www.justice.gov/pardon/media/1/dl?inline';
+  let rows = [storedRow(kept)];
+  let mock = tableSupabase(rows);
+  let stats = await insertPardons(mock.supabase, [pageRow(LINK)]);
+  assert.equal(stats.links_added, 0);
+  assert.deepEqual(rows, [storedRow(kept)]);
+  assert.deepEqual(mock.writes.updates, []);
+
+  rows = [storedRow(null)];
+  mock = tableSupabase(rows, { beforeUpdate: (r) => { r[0].primary_source_url = kept; } });
+  stats = await insertPardons(mock.supabase, [pageRow(LINK)]);
+  assert.equal(stats.links_added, 0);
+  assert.deepEqual(rows, [storedRow(kept)]);
+});
+
+await test('29. While DOJ still has no link, the stored row is left alone', async () => {
+  const rows = [storedRow(null)];
+  const { supabase, writes } = tableSupabase(rows);
+  const stats = await insertPardons(supabase, [pageRow(null)]);
+  assert.equal(stats.links_added, 0);
+  assert.equal(stats.skipped_duplicate, 1);
+  assert.deepEqual(rows, [storedRow(null)]);
+  assert.deepEqual(writes, { inserts: [], updates: [], skips: [] });
+});
+
+await test('30. A link the database refuses is logged and fails the run', async () => {
+  const rows = [storedRow(null)];
+  const { supabase, writes } = tableSupabase(rows, { updateError: { message: 'update denied', code: '42501' } });
+  const stats = await insertPardons(supabase, [pageRow(LINK)]);
+  assert.equal(stats.links_added, 0);
+  assert.equal(stats.errors, 1);
+  assert.match(ingestTripwires(stats)[0], /Page Name \(warrant link not added: update denied\)/);
+  assert.equal(writes.skips[0].reason, REASONS.INSERT_FAILED);
+  assert.equal(writes.skips[0].metadata.error_code, '42501');
+  assert.deepEqual(writes.inserts, [], 'never inserted a second time');
+});
+
+await test('31. DOJ page fetch: a 401 is retried once, a second 401 fails, any other error is not retried', async () => {
+  const answers = (...statuses) => {
+    const calls = [];
+    const fetchImpl = async (url) => {
+      calls.push(url);
+      const status = statuses[calls.length - 1];
+      return new Response(status === 200 ? '<html>ok</html>' : 'no', { status });
+    };
+    return { calls, opts: { fetchImpl, retryWaitMs: 1 } };
+  };
+
+  let doj = answers(401, 200);
+  assert.equal(await fetchDOJPage(doj.opts), '<html>ok</html>');
+  assert.equal(doj.calls.length, 2);
+
+  doj = answers(401, 401, 200);
+  await assert.rejects(fetchDOJPage(doj.opts), /DOJ fetch failed: 401/);
+  assert.equal(doj.calls.length, 2, 'one retry only');
+
+  doj = answers(500, 200);
+  await assert.rejects(fetchDOJPage(doj.opts), /DOJ fetch failed: 500/);
+  assert.equal(doj.calls.length, 1);
+
+  doj = answers(200);
+  assert.equal(await fetchDOJPage(doj.opts), '<html>ok</html>');
+  assert.equal(doj.calls.length, 1);
 });
 
 console.log(`\ndoj-pardons-parser: ${passed} passed, ${failed} failed`);

@@ -606,6 +606,18 @@ only when no insert failed and every row on the newest DOJ date was held or is a
 logs "held for a warrant retry" and stays green (code review on PRs #161 and #163, October 1, 2026). `npm run ingest:pardons -- --dry-run` prints the per-date type split,
 and the ingest never overwrites existing rows, so a wrong stored type needs guarded SQL, not a re-run.
 
+### Pardons: an entry has no DOJ warrant link
+The DOJ often lists a grant before it posts the warrant. Since ADO-661 the daily run fills an empty
+`primary_source_url` once the DOJ page has the link, and the log says how many ("Links added"). It
+never changes a stored link or any other field. The share card date (`updated_at`) moves to that day
+(Josh, December 21, 2026), and the write-up is not redone. If the link never comes, compare the name
+with the DOJ page: rows match on DOJ's raw name plus date, so a grant DOJ renamed comes in as a new row
+and the old one stays without a link (row 218, renamed by DOJ to "Power Performance Enterprises, Inc").
+
+### Track Pardons fails with "DOJ fetch failed: 401"
+The DOJ sometimes refuses the page. The run tries once more after a minute (ADO-661); if that is refused
+too, the run fails and the next daily run normally works.
+
 ### Pardons ingest fails with "row(s) could not be stored"
 Since ADO-263 every refused insert writes an `insert_failed` row (admin → Failures tab, pipeline
 `pardons_ingest`) and fails the run, instead of being logged and skipped. A company row whose detail

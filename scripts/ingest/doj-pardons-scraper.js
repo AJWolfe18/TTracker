@@ -29,6 +29,8 @@ const DOJ_URL = 'https://www.justice.gov/pardon/clemency-grants-president-donald
 const SOURCE_SYSTEM = 'doj_opa';
 const USER_AGENT = 'TrumpyTracker/1.0 (Political Accountability Tracker)';
 const WARRANT_FETCH_TIMEOUT_MS = 15000;
+// DOJ sometimes answers 401 and works again about a minute later (ADO-661)
+const DOJ_RETRY_WAIT_MS = 60000;
 // Runs a mixed-section row may be held because its warrant could not be read.
 // The run after that inserts it as 'pardon' and flags it, so a warrant that
 // stays unreadable (dead link, bot wall) cannot keep a grant off the site forever.
@@ -563,24 +565,40 @@ export async function typeRowFromWarrant(pardon, opts) {
 }
 
 /**
- * Fetch and parse the DOJ clemency page
- * @returns {Promise<{ pardons: Array<Object>, unparsedHeaders: string[], newestPageDate: string|null }>}
+ * Fetch the DOJ clemency page. A 401 is retried once after a short wait; a second
+ * 401, or any other error, throws and fails the run.
+ * @param {{ fetchImpl?: typeof fetch, retryWaitMs?: number }} [opts] - injectable for tests
+ * @returns {Promise<string>} page HTML
  */
-async function scrapeDOJPage() {
-  console.log(`📥 Fetching DOJ clemency page...`);
-
-  const response = await fetch(DOJ_URL, {
+export async function fetchDOJPage({ fetchImpl = fetch, retryWaitMs = DOJ_RETRY_WAIT_MS } = {}) {
+  const requestPage = () => fetchImpl(DOJ_URL, {
     headers: {
       'User-Agent': USER_AGENT,
       'Accept': 'text/html,application/xhtml+xml'
     }
   });
 
+  let response = await requestPage();
+  if (response.status === 401) {
+    out(`  ⚠️ DOJ answered 401, trying once more in ${retryWaitMs / 1000} s`);
+    await new Promise(resolve => setTimeout(resolve, retryWaitMs));
+    response = await requestPage();
+  }
+
   if (!response.ok) {
     throw new Error(`DOJ fetch failed: ${response.status} ${response.statusText}`);
   }
+  return response.text();
+}
 
-  const html = await response.text();
+/**
+ * Fetch and parse the DOJ clemency page
+ * @returns {Promise<{ pardons: Array<Object>, unparsedHeaders: string[], newestPageDate: string|null }>}
+ */
+async function scrapeDOJPage() {
+  console.log(`📥 Fetching DOJ clemency page...`);
+
+  const html = await fetchDOJPage();
   console.log(`✅ Page fetched, parsing HTML...`);
 
   const result = parseDOJHtml(html);
@@ -620,7 +638,29 @@ async function countWarrantHolds(supabase, sourceKey) {
 }
 
 /**
- * Insert pardons into database with deduplication
+ * Fill in a stored row's warrant link when DOJ posted it after the row was added (ADO-661).
+ * Writes that one field, and only while it is still empty: a stored link is never changed.
+ * @param {Object} existing - stored row (id, primary_source_url)
+ * @param {Object} pardon - the same grant as parsed from the DOJ page
+ * @returns {Promise<boolean>} true when a link was added; throws when the database refuses it
+ */
+async function addMissingLink(supabase, existing, pardon) {
+  if (existing.primary_source_url || !pardon.primary_source_url) return false;
+
+  const { data, error } = await supabase
+    .from('pardons')
+    .update({ primary_source_url: pardon.primary_source_url })
+    .eq('id', existing.id)
+    .is('primary_source_url', null) // a link saved since the read (admin page) is kept
+    .select('id');
+  if (error) {
+    throw Object.assign(new Error(`warrant link not added: ${error.message}`), { code: error.code });
+  }
+  return data.length > 0;
+}
+
+/**
+ * Insert new pardons, and add warrant links DOJ posted after a row was stored
  * @param {Object} supabase - Supabase client
  * @param {Array} pardons - Pardon objects to insert
  * @param {{ fetchImpl?: typeof fetch }} [opts] - warrant fetch, injectable for tests
@@ -631,6 +671,7 @@ export async function insertPardons(supabase, pardons, opts) {
     total: pardons.length,
     inserted: 0,
     skipped_duplicate: 0,
+    links_added: 0,      // ADO-661: stored rows whose empty warrant link was filled in
     errors: 0,
     type_fallbacks: 0,   // ADO-590: mixed-section rows inserted as 'pardon' because the warrant named no type
     type_retries: 0,     // ADO-590: mixed-section rows held back because their warrant could not be read
@@ -638,7 +679,7 @@ export async function insertPardons(supabase, pardons, opts) {
     hold_count_unknown: [], // ADO-590: rows held while the hold-count lookup failed (fails the run)
     hold_unrecorded: [],  // ADO-590: rows held although their hold skip row could not be written (fails the run)
     unflagged: [],       // ADO-590: rows inserted as a guessed type whose review flag could not be written (fails the run)
-    insert_failed: [],   // ADO-263: rows the database refused or that threw (fails the run; each has a pipeline_skips row)
+    insert_failed: [],   // ADO-263: rows (or late warrant links) the database refused or that threw (fails the run; each has a pipeline_skips row)
   };
 
   console.log(`\n📝 Processing ${pardons.length} pardons...`);
@@ -650,7 +691,7 @@ export async function insertPardons(supabase, pardons, opts) {
       // Check for existing record using source_system + source_key
       const { data: existing } = await supabase
         .from('pardons')
-        .select('id, recipient_name')
+        .select('id, recipient_name, primary_source_url')
         .eq('source_system', pardon.source_system)
         .eq('source_key', pardon.source_key)
         .maybeSingle();
@@ -660,6 +701,10 @@ export async function insertPardons(supabase, pardons, opts) {
         day.duplicate++;
         if (VERBOSE) {
           console.log(`  ⏭️ Skip duplicate: ${pardon.recipient_name}`);
+        }
+        if (await addMissingLink(supabase, existing, pardon)) {
+          stats.links_added++;
+          out(`  🔗 Warrant link added: ${pardon.recipient_name} (ID: ${existing.id})`);
         }
         continue;
       }
@@ -768,7 +813,7 @@ async function recordInsertFailure(supabase, stats, pardon, error) {
   const detail = needsMigration148
     ? `needs migration 148 (recipient_type 'organization'): ${error.message}`
     : error?.message || String(error);
-  console.error(`  ❌ Error inserting ${pardon.recipient_name}: ${detail}`);
+  console.error(`  ❌ Error storing ${pardon.recipient_name}: ${detail}`);
   stats.errors++;
   stats.insert_failed.push(`${pardon.recipient_name} (${detail})`);
   await recordSkip(supabase, {
@@ -894,6 +939,7 @@ async function main() {
       console.log(`  Total processed: ${stats.total}`);
       console.log(`  ✅ Inserted:     ${stats.inserted}`);
       console.log(`  ⏭️ Duplicates:   ${stats.skipped_duplicate}`);
+      out(`  🔗 Links added:  ${stats.links_added}`);
       console.log(`  ❌ Errors:       ${stats.errors}`);
       if (stats.type_fallbacks > 0) {
         out(`  ⚠️ Typed 'pardon' by default: ${stats.type_fallbacks} (warrant named no type, see admin Skips tab)`);

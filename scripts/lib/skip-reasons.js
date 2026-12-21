@@ -54,7 +54,7 @@ export const REASONS = Object.freeze({
   SWEEP_FAILED:          'sweep_failed',          // assign_fronts_sweep() RPC errored; no assignments made this cycle (ADO-581)
   AGENT_DECLINED:        'agent_declined',        // front assignment agent judged a candidate and declined; metadata.front + rationale (ADO-582)
   CLEMENCY_TYPE_UNKNOWN: 'clemency_type_unknown', // DOJ mixed pardon/commutation section row whose warrant named no type; inserted as 'pardon' (ADO-590)
-  INSERT_FAILED:         'insert_failed',         // DOJ pardon row the database refused (or the insert threw); the run fails. A company row refused by a CHECK = migration 148 missing (ADO-263)
+  INSERT_FAILED:         'insert_failed',         // DOJ pardon row, or a warrant link added later (ADO-661), the database refused (or the write threw); the run fails. A company row refused by a CHECK = migration 148 missing (ADO-263)
   MALFORMED_DECIDED_AT:  'malformed_decided_at',  // SCOTUS cluster date_filed missing, invalid, before the run's since date or in the future (ADO-493)
   OLDER_DECISION:        'older_decision',        // SCOTUS cluster is an earlier decision on a docket whose row already holds a later one (ADO-603)
   ALREADY_LABELED:       'already_labeled',       // label backfill: story got an agent or human action label after the page was read; kept (ADO-594)
