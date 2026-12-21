@@ -10,7 +10,7 @@ One GitHub Actions job: `.github/workflows/rss-tracker-prod.yml` on `main` (PROD
 
 **1. `node scripts/rss-tracker-supabase.js`** (TTRC-266). It wraps up after 4 minutes; GitHub kills the step at 5.
 - **Fetch.** Up to 30 active feeds, oldest fetch first, plus up to 5 broken feeds that are due their once-a-day retry (`scripts/rss/feed-health.js`). `scripts/rss/fetch_feed.js` stores the new articles.
-- **Embed.** Up to 100 articles that have no embedding yet, newest first (OpenAI).
+- **Embed.** Up to 100 articles that have no embedding yet, newest first (OpenAI). Skipped for the rest of the day once today's `budgets.spent_usd` reaches $5.
 - **Entity extraction.** Entities and a topic slug for up to 50 articles (GPT-4o-mini). Skipped for the rest of the day once today's `budgets.spent_usd` reaches $5.
 - **Cluster.** Each new article joins a matching story or starts one (`scripts/rss/hybrid-clustering.js`). How matching works: [docs/architecture/clustering-scoring.md](../../architecture/clustering-scoring.md).
 - **Run stats.** One row in `admin.run_stats`.
@@ -45,7 +45,7 @@ What the hits usually mean:
 - **A feed failed:** its `failure_count` went up; the rest of the run goes on. After 5 failures in a row it is retried once a day (section 4).
 - **Runtime limit:** embedding and entity extraction each stop early to leave time for clustering, and the run itself stops starting new work at 4 minutes (then logged as `partial_success`). Either way the next run picks up the rest.
 - **Fatal OpenAI error:** the key or billing is broken and the run fails. Check the `OPENAI_API_KEY` secret and the OpenAI account.
-- **Budget:** today's `budgets.spent_usd` reached $5, so entity extraction was skipped (section 3).
+- **Budget:** today's `budgets.spent_usd` reached $5, so embeddings and entity extraction were skipped (section 3).
 - **Disabled:** the `RSS_TRACKER_RUN_ENABLED` kill switch in the workflow file is off, so step 1 did nothing.
 - **ANN block:** one line per article with how long the similarity search took. With migration 140 (ADO-635) that is a few ms. The time includes the network, so one slow line means little; hundreds of ms on most articles is worth checking against ADO-635. An ANN block *error* means the search failed, and the article still clustered on its other checks.
 - **took_ms:** the homepage refresh finished (`took_ms` is the database time of all its batches). A batch that timed out is retried at half the size, which is fine once in a while.
@@ -72,7 +72,7 @@ ORDER BY 3 DESC;
 SELECT day, spent_usd, openai_calls FROM budgets ORDER BY day DESC LIMIT 7;
 ```
 
-When today's `spent_usd` reaches $5, entity extraction is skipped (`entity_extraction` / `budget_exceeded` in the Failures tab). This run's embedding and entity calls are not counted in `budgets`, so the table understates RSS spend. Cost rules: [budget-enforcement.md](../budget-enforcement.md).
+When today's `spent_usd` reaches $5, embeddings and entity extraction stop until midnight UTC (`budget_exceeded` in the Failures tab), and new articles wait for the next day. Every OpenAI call of the run is counted from the token counts OpenAI returns (`scripts/lib/openai-spend.js`, ADO-662). When a run cannot read, save or price its spend it ends as `partial_success`, shows a warning on the run page and writes `rss_enrichment` / `spend_not_recorded`. The prices live in that file: add a model there before using it. Scripts run by hand (backfills, single-story enrichment) are not counted. Cost rules: [budget-enforcement.md](../budget-enforcement.md).
 
 ### 4. Check feed health
 

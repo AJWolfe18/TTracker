@@ -15,6 +15,7 @@ import { clusterArticle, resetRunState, getRunStats } from './rss/hybrid-cluster
 import { EMBEDDING_MODEL_V1 } from './lib/embedding-config.js';
 import { recordSkip, PIPELINES, REASONS } from './lib/skip-reasons.js';
 import { isFatalOpenAIError } from './lib/openai-errors.js';
+import { OpenAISpend, meterOpenAI } from './lib/openai-spend.js';
 import {
   enrichStory as enrichStoryImpl,
   shouldEnrichStory,
@@ -34,6 +35,7 @@ import { runStoryMaintenance } from './rss/story-maintenance.js';
 const RUNTIME_LIMIT_MS = 4 * 60 * 1000; // 4 minutes
 const MAX_FEEDS_PER_RUN = 30;
 const DAILY_BUDGET_LIMIT = 5.00; // $5/day
+const SAVE_SPEND_EVERY_CALLS = 25; // a run killed by the step timeout loses at most this many calls
 const ESTIMATED_COST_PER_STORY = 0.003; // GPT-4o-mini average
 // ADO-646: story maintenance should be done 4m20s into the run (the workflow step times
 // out at 5 minutes, and one call can overrun its budget by ~4 s).
@@ -42,6 +44,8 @@ const MAINTENANCE_END_MS = RUNTIME_LIMIT_MS + 20 * 1000;
 // =====================================================================
 // RSS Tracker Class
 // =====================================================================
+
+const say = (line) => process.stdout.write(`${line}\n`);
 
 export class RSSTracker {
   constructor() {
@@ -66,7 +70,11 @@ export class RSSTracker {
       throw new Error('Missing OPENAI_API_KEY');
     }
 
-    this.openai = new OpenAI({ apiKey: openaiKey });
+    // Embeddings and tags go through the metered client (ADO-662). The retired GPT story summaries
+    // book their own estimate (enrichAndBillStory), so they use the plain one.
+    this.plainOpenai = new OpenAI({ apiKey: openaiKey });
+    this.spend = new OpenAISpend({ limitUsd: DAILY_BUDGET_LIMIT });
+    this.openai = meterOpenAI(this.plainOpenai, this.spend);
 
     // Stats tracking (matches admin.run_stats schema)
     this.stats = {
@@ -186,6 +194,60 @@ export class RSSTracker {
   }
 
   // ===================================================================
+  // OpenAI spend (ADO-662)
+  // ===================================================================
+
+  /** Reads what was already spent today, once per run, before the first OpenAI call. */
+  async loadSpend() {
+    const error = await this.spend.load(this.supabase);
+    // Carry on: one run costs a few cents at most, and stopping would stop the news.
+    if (error) await this.reportSpendProblem('read', `today's OpenAI spend could not be read (${error}), so the daily cap only counts this run`);
+  }
+
+  /** True when the day's spend is at the cap. Checked before each article, so no call is made past it. */
+  async budgetReached(pipeline, phase) {
+    if (this.spend.unsavedCalls >= SAVE_SPEND_EVERY_CALLS) await this.spend.save(this.supabase); // a failure is retried, and reported by saveSpend
+    if (!this.spend.atLimit()) return false;
+    const spent = this.spend.spentTodayUsd;
+    say(`[RSS] Daily OpenAI cap reached ($${spent.toFixed(4)} of $${DAILY_BUDGET_LIMIT}), stopping ${phase}`);
+    this.markPartial();
+    await recordSkip(this.supabase, {
+      pipeline,
+      reason: REASONS.BUDGET_EXCEEDED,
+      entity_type: 'pipeline',
+      entity_id: phase,
+      metadata: { spent_usd: spent, limit: DAILY_BUDGET_LIMIT, day: this.spend.day }
+    });
+    return true;
+  }
+
+  /** Saves the run's spend at the end, and says so when part of it is missing from `budgets`. */
+  async saveSpend() {
+    const { usd, calls, unpriced } = this.spend.run;
+    const error = await this.spend.save(this.supabase);
+    this.stats.openai_calls = calls;
+    say(`[RSS] OpenAI spend this run: $${usd.toFixed(6)} in ${calls} calls`);
+    if (error) await this.reportSpendProblem('save', `${this.spend.unsavedCalls} OpenAI calls could not be saved to budgets (${error})`);
+    if (unpriced) await this.reportSpendProblem('price', `${unpriced} OpenAI calls have no known price (scripts/lib/openai-spend.js)`);
+  }
+
+  async reportSpendProblem(stage, message) {
+    say(`::warning title=OpenAI spend not fully recorded::${message.replace(/\s+/g, ' ')}`);
+    this.markPartial();
+    await recordSkip(this.supabase, {
+      pipeline: PIPELINES.RSS_ENRICHMENT,
+      reason: REASONS.SPEND_NOT_RECORDED,
+      entity_type: 'pipeline',
+      entity_id: 'openai_spend',
+      metadata: { stage, message }
+    });
+  }
+
+  markPartial() {
+    if (this.runStatus === 'success') this.runStatus = 'partial_success';
+  }
+
+  // ===================================================================
   // Article Embedding (TTRC-299)
   // ===================================================================
 
@@ -234,6 +296,7 @@ export class RSSTracker {
           console.log('⏱ Runtime limit approaching (60%), stopping embeddings');
           break;
         }
+        if (await this.budgetReached(PIPELINES.EMBEDDINGS, 'rss_embeddings')) break;
 
         try {
           // Build input: title + first 2000 chars of content (matches worker pattern)
@@ -349,26 +412,6 @@ export class RSSTracker {
     try {
       console.log('[RSS] === PHASE: ARTICLE ENTITY EXTRACTION ===');
 
-      // Budget check first - respect daily limits
-      const today = new Date().toISOString().split('T')[0];
-      const { data: budget } = await this.supabase
-        .from('budgets')
-        .select('spent_usd')
-        .eq('day', today)
-        .single();
-
-      if (budget?.spent_usd >= DAILY_BUDGET_LIMIT) {
-        console.log('[RSS] Daily budget exceeded, skipping entity extraction');
-        await recordSkip(this.supabase, {
-          pipeline: PIPELINES.ENTITY_EXTRACTION,
-          reason: REASONS.BUDGET_EXCEEDED,
-          entity_type: 'pipeline',
-          entity_id: 'rss_entity_extraction',
-          metadata: { spent_usd: budget.spent_usd, limit: DAILY_BUDGET_LIMIT, day: today }
-        });
-        return;
-      }
-
       // Query articles needing extraction (include excerpt-only articles)
       // TTRC-306: Also include articles without topic_slug for slug extraction
       const { data: articles, error } = await this.supabase
@@ -389,7 +432,7 @@ export class RSSTracker {
       }
 
       console.log(`[RSS] Extracting entities and topic slugs for ${articles.length} articles`);
-      let entitiesExtracted = 0, slugsExtracted = 0, failed = 0, totalTokens = 0;
+      let entitiesExtracted = 0, slugsExtracted = 0, failed = 0;
 
       for (const article of articles) {
         // Runtime guard
@@ -397,6 +440,7 @@ export class RSSTracker {
           console.log('[RSS] Runtime limit approaching (70%), stopping extraction');
           break;
         }
+        if (await this.budgetReached(PIPELINES.ENTITY_EXTRACTION, 'rss_entity_extraction')) break;
 
         const content = article.content || article.excerpt || '';
         const updateFields = {};
@@ -404,7 +448,7 @@ export class RSSTracker {
         // TTRC-306: Extract entities if missing
         const needsEntities = !article.entities || article.entities.length === 0;
         if (needsEntities) {
-          const { entities, tokens } = await extractArticleEntities(
+          const { entities } = await extractArticleEntities(
             article.title,
             content,
             this.openai,
@@ -413,7 +457,6 @@ export class RSSTracker {
           updateFields.entities = entities.length > 0 ? entities : [];
           if (entities.length > 0) {
             entitiesExtracted++;
-            if (tokens) totalTokens += tokens.total_tokens || 0;
           }
         }
 
@@ -445,8 +488,7 @@ export class RSSTracker {
         await new Promise(r => setTimeout(r, 150));
       }
 
-      const cost = (totalTokens / 1000) * 0.00015;
-      console.log(`[RSS] Extraction complete: ${entitiesExtracted} entities, ${slugsExtracted} slugs, ${failed} failed, ~$${cost.toFixed(4)}`);
+      say(`[RSS] Extraction complete: ${entitiesExtracted} entities, ${slugsExtracted} slugs, ${failed} failed`);
       this.stats.entities_extracted = entitiesExtracted;
       this.stats.slugs_extracted = slugsExtracted;
 
@@ -554,7 +596,7 @@ export class RSSTracker {
     // Proceed with enrichment (call aliased import - no recursion)
     const result = await enrichStoryImpl(story, {
       supabase: this.supabase,
-      openaiClient: this.openai
+      openaiClient: this.plainOpenai
     });
 
     // Track cost
@@ -698,7 +740,7 @@ export class RSSTracker {
         p_feeds_304_cached: this.stats.feeds_304_cached,
         p_stories_clustered: this.stats.stories_clustered,
         p_stories_enriched: this.stats.stories_enriched,
-        p_total_openai_cost_usd: this.stats.total_openai_cost_usd,
+        p_total_openai_cost_usd: this.stats.total_openai_cost_usd + this.spend.run.usd,
         p_enrichment_skipped_budget: this.stats.enrichment_skipped_budget,
         p_enrichment_failed: this.stats.enrichment_failed,  // 15th param (TTRC-277)
         p_entities_extracted: this.stats.entities_extracted  // 16th param (TTRC-298)
@@ -732,6 +774,8 @@ export class RSSTracker {
       const feeds = await this.selectFeeds();
       await this.processFeeds(feeds);
 
+      await this.loadSpend();
+
       // 2. Generate embeddings for new articles (TTRC-299)
       // Must run BEFORE clustering so hybrid scoring has embeddings
       await this.enrichArticles();
@@ -739,6 +783,7 @@ export class RSSTracker {
       // 3. Extract entities from articles (TTRC-298)
       // Must run BEFORE clustering so entity overlap scoring works
       await this.extractArticleEntitiesPhase();
+      await this.spend.save(this.supabase); // the last OpenAI call is done; if this fails, saveSpend tries again and reports it
 
       // 4. Cluster articles using hybrid scoring (TTRC-299)
       await this.clusterArticles();
@@ -757,7 +802,8 @@ export class RSSTracker {
       // 6. Embedding retirement + story aging (ADO-646). Never throws.
       await this.maintainStories();
 
-      // 7. Log final stats
+      // 7. Save the OpenAI spend, then log final stats
+      await this.saveSpend();
       await this.finalizeRunStats();
 
       const elapsed = ((Date.now() - this.startTime) / 1000).toFixed(1);
@@ -799,6 +845,7 @@ export class RSSTracker {
     } catch (err) {
       console.error('💥 RSS Tracker failed:', err.message);
       this.runStatus = 'failed';
+      await this.saveSpend(); // the calls made before the failure still cost money
       await this.finalizeRunStats('failed');
       throw err;
     }
