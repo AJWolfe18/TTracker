@@ -23,7 +23,7 @@
 
 export const PIPELINES = Object.freeze({
   RSS_FETCH:          'rss_fetch',          // scripts/rss/fetch_feed.js — freshness filter, dedup rejection
-  RSS_ENRICHMENT:     'rss_enrichment',     // scripts/rss-tracker-supabase.js — budget cap, entity extraction gate
+  RSS_ENRICHMENT:     'rss_enrichment',     // scripts/rss-tracker-supabase.js — OpenAI spend not recorded (ADO-662)
   EMBEDDINGS:         'embeddings',         // scripts/rss-tracker-supabase.js — embedding failures
   ENTITY_EXTRACTION:  'entity_extraction',  // scripts/enrichment/extract-article-entities-inline.js — parse/API errors
   ENTITY_AGGREGATION: 'entity_aggregation', // scripts/aggregate-story-entities.js — no entities, empty articles
@@ -41,6 +41,9 @@ export const PIPELINES = Object.freeze({
 
 export const REASONS = Object.freeze({
   BUDGET_EXCEEDED:       'budget_exceeded',       // daily OpenAI budget cap hit
+  SPEND_NOT_RECORDED:    'spend_not_recorded',    // news job: today's OpenAI spend could not be read, saved or priced, so `budgets` understates it (ADO-662)
+  PHASE_FAILED:          'phase_failed',          // news job: a whole phase (embeddings, tags, clustering) could not do its work this run (ADO-662)
+  TIME_LIMIT:            'time_limit',            // news job: a phase used up its share of the 4 minutes; the next run continues (ADO-662)
   FRESHNESS_FILTER:      'freshness_filter',      // article outside freshness window
   NO_ARTICLES:           'no_articles',           // story/entity aggregation had zero articles linked
   NO_ENTITIES:           'no_entities',           // entity aggregation found no entities
