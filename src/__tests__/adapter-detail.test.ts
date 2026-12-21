@@ -84,6 +84,12 @@ describe('scotusDetailToItem', () => {
     pdf_url: 'https://supremecourt.gov/opinions/23pdf/23-456.pdf',
   };
 
+  it('shows the decision day itself, not the evening before, for a date stored as midnight UTC', () => {
+    const item = scotusDetailToItem({ ...fullScotus, decided_at: '2025-06-15T00:00:00+00:00' });
+    expect(item.meta!.find(m => m.label === 'Decided')!.value).toBe('Jun 15, 2025');
+    expect(item.published).toBe('2025-06-15');
+  });
+
   it('maps all meta fields including new ones', () => {
     const item = scotusDetailToItem(fullScotus);
     const labels = item.meta!.map(m => m.label);

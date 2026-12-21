@@ -1,4 +1,5 @@
 import type { DisplayItem, TimelineEvent } from '@/types';
+import { courtDay, fmtDate, parseDate } from './date-utils';
 
 const CATEGORY_LABELS: Record<string, string> = {
   corruption_scandals: 'Corruption & Scandals',
@@ -228,8 +229,8 @@ export function scotusToItem(raw: Record<string, unknown>): DisplayItem {
     alarm: Math.max(0, Math.min(5, Number(raw.ruling_impact_level) || 3)),
     category: SCOTUS_CASE_TYPES[raw.case_type as string] ?? 'SCOTUS',
     status: 'active',
-    published: (raw.decided_at as string) || '',
-    updated: (raw.decided_at as string) || '',
+    published: courtDay(raw.decided_at),
+    updated: courtDay(raw.decided_at),
     headline_spicy: (raw.case_name as string) || (raw.case_name_short as string) || '',
     headline_neutral: (raw.case_name as string) || (raw.case_name_short as string) || '',
     dek: truncateDek((raw.summary_spicy as string) || (raw.who_wins as string) || ''),
@@ -308,9 +309,7 @@ function formatMoney(amount: number): string {
 function fmtMetaDate(val: unknown): string | null {
   if (val == null || val === '') return null;
   const s = String(val);
-  const d = new Date(s.includes('T') ? s : s + 'T00:00:00');
-  if (isNaN(d.getTime())) return s;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return isNaN(parseDate(s).getTime()) ? s : fmtDate(s);
 }
 
 function pushMeta(arr: { label: string; value: string }[], label: string, raw: unknown) {
@@ -348,8 +347,8 @@ export function scotusDetailToItem(raw: Record<string, unknown>): DisplayItem {
   const meta: { label: string; value: string }[] = [];
   pushMeta(meta, 'Docket', raw.docket_number);
   pushMeta(meta, 'Citation', raw.citation);
-  pushMetaDate(meta, 'Decided', raw.decided_at);
-  pushMetaDate(meta, 'Argued', raw.argued_at);
+  pushMetaDate(meta, 'Decided', courtDay(raw.decided_at));
+  pushMetaDate(meta, 'Argued', courtDay(raw.argued_at));
   if (raw.disposition) meta.push({ label: 'Disposition', value: String(raw.disposition).charAt(0).toUpperCase() + String(raw.disposition).slice(1) });
   pushMeta(meta, 'Vote', raw.vote_split);
   pushMeta(meta, 'Majority Opinion', raw.majority_author);
