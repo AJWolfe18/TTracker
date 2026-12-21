@@ -114,11 +114,13 @@ test('plan: fewer than 2 live stories is blocked', () => {
   assert.equal(buildCombinePlan([story(1), story(2)], null).blocker, 'Pick the story to keep.');
 });
 
-test('plan: a loser on a front the keeper is not on gets a one-line warning (merge does not move fronts)', () => {
+test('plan: a loser on a front the keeper is not on gets a one-line note saying what happens to the front', () => {
   const front = { event_id: 4, name: 'The Epstein Files' };
   const noFront = buildCombinePlan([story(1), story(2, { front })], 1);
   assert.equal(noFront.warnings.length, 1);
-  assert.match(noFront.warnings[0], /#2 is on the front "The Epstein Files" but #1 is on no front/);
+  assert.equal(noFront.warnings[0], '#1 takes over the front "The Epstein Files" from #2.');
+  const two = buildCombinePlan([story(1), story(2, { front }), story(3, { front: { event_id: 5, name: 'Tariffs' } })], 1);
+  assert.match(two.warnings[1], /#3 is on the front "Tariffs"; #1 stays on "The Epstein Files"/, 'the first one merged wins');
 
   const otherFront = buildCombinePlan([story(1, { front: { event_id: 5, name: 'Tariffs' } }), story(2, { front })], 1);
   assert.match(otherFront.warnings[0], /#1 stays on "Tariffs"/);
