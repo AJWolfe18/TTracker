@@ -22,6 +22,26 @@ export async function pgliteOrSkip(testName) {
   }
 }
 
+/** Run sql as a database role, with the JWT role claim auth.role() reads, then reset. Returns the rows. */
+export async function as(db, role, sql) {
+  await db.exec(`set role ${role}; select set_config('request.jwt.claim.role', '${role}', false);`);
+  try {
+    return (await db.query(sql)).rows;
+  } finally {
+    await db.exec(`reset role; select set_config('request.jwt.claim.role', '', false);`);
+  }
+}
+
+/**
+ * Runs a whole migration file. Returns the NOTICE messages it raised and the first row of the
+ * result whose first column is `verifyColumn` (the migration's closing verify SELECT).
+ */
+export async function applyMigration(db, sql, verifyColumn) {
+  const notices = [];
+  const results = await db.exec(sql, { onNotice: (n) => notices.push(n.message) });
+  return { notices, verify: results.find((r) => r.fields[0]?.name === verifyColumn)?.rows[0] };
+}
+
 /**
  * Named tests that print "ok"/"FAIL" as they go. The first failure throws, which stops the file.
  * @returns {{test: (name: string, fn: () => Promise<void>) => Promise<void>, passed: () => number}}
