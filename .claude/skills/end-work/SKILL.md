@@ -45,6 +45,8 @@ Do BOTH every session:
 - If WORK CLOSED this session: extract any reusable gotcha to HOT, then move the entity to
   `memory-deep` (archive). **Live production systems stay HOT even if the ticket is closed.**
 - Never duplicate across Global / HOT / DEEP
+- **Check the size:** `wc -c < ~/.claude-memory/ttracker/memory.jsonl` must be under 40,000, or the next session
+  cannot load HOT at all. Over it: follow "HOT size limit" in `docs/memory-policy.md`
 
 **Conventions:** entityType = category (`profile|convention|gotcha|pointer|feature`);
 `[YYYY-MM-DD]` prefix on volatile observations; pointer/feature entities lead with a

@@ -42,6 +42,13 @@ If it fails either test → don't store it; point to the doc instead.
 - Demote to DEEP when the **work** is closed/done and rarely needed.
 - **Live production systems stay HOT even if the ADO ticket is closed** (e.g. `scotus-agent`, `eo-agent` — running daily, referenced often). Test: *still running / still referenced? → HOT. Done and rarely needed? → DEEP.*
 
+## HOT size limit: 40,000 characters
+A tool result has a size cap, and past it HOT does not load at all: from October 24 to December 21, 2026 it had
+grown to 98,000 characters and no session could read it. `/end-work` checks the size every time:
+`wc -c < ~/.claude-memory/ttracker/memory.jsonl`. Over 40,000: move the longest, least-used notes to DEEP word for
+word, in an entity named `archive-<topic>`, and leave one short line in HOT. Keep each archive entity under about
+10,000 characters, because a search returns the whole entity.
+
 ## Trimming DEEP — append-and-correct, never tidy-trim
 - **Trim/update DEEP when a fact CHANGES** — superseded, reversed, or now wrong. Stale-and-wrong is the one thing you never keep in any tier (a `search_nodes` hit could mislead).
 - **Do NOT trim DEEP merely for redundancy with HOT.** Duplicated-but-accurate phrasing is harmless in a search-only store that's never bulk-loaded. Deleting correct history to save cosmetic tidiness isn't worth the risk (files are gitignored, no version history).
@@ -53,6 +60,6 @@ If it fails either test → don't store it; point to the doc instead.
 
 ## Safety — memory has NO version history (files are gitignored)
 - **Appends never need a backup** — appending can't lose data (worst case: delete the new line). This is the common case; don't back up for it.
-- Only before a **destructive** op (delete/overwrite/trim an existing observation, or demote into DEEP) back up **only the file you're about to mutate** to `~/.claude-memory/_backups/<date>/` — NOT all three. (Curating HOT → back up `ttracker` only. Demoting into DEEP → back up `ttracker-archive` only.) HOT is ~20 KB, so this is cheap.
+- Only before a **destructive** op (delete/overwrite/trim an existing observation, or demote into DEEP) back up **only the file you're about to mutate** to `~/.claude-memory/_backups/<date>/` — NOT all three. (Curating HOT → back up `ttracker` only. Demoting into DEEP → back up `ttracker-archive` only.) HOT is under 40 KB, so this is cheap.
 - After curation, re-read HOT and confirm it matches intent before finishing.
 - Never `delete_entities` by guessing names — read the graph first. (Lesson learned 2026-05-30.)

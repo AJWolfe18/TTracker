@@ -113,3 +113,5 @@ Migration scripts were deleted 2026-01-10. If similar one-time scripts are creat
   Step 3 (added October 10, 2026) resets the 27 pre-v1.3 flagged pardons for a v1.3 re-run; run only after v1.3 is on main.
 - `scripts/maintenance/2026-10-10-ado-601-silent-feeds.sql` - one-time PROD fix for the five silent feeds (CSM, Newsweek
   failure_count reset; new URLs for Time, Politico Top, Reason). Guarded exact-row block. Run by hand on PROD; never deployed.
+- `scripts/maintenance/2026-12-21-tag-unclustered-backlog.mjs` - one-time PROD catch-up after the December 16-21
+  OpenAI outage: tagged 548 waiting articles before the RSS job grouped them. Already run; never deployed.
