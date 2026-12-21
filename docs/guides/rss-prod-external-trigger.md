@@ -46,7 +46,7 @@ Netlify → project `taupe-capybara-0ff2ed` (trumpytracker.com) → Project conf
 
 ## Second function: daily RSS health check (ADO-639)
 
-**Why:** the RSS Pipeline Health Check (`rss-health-check.yml`, GitHub cron `41 */6 * * *`) runs two once-a-day checks: RSS ingest health (ADO-597) and the Stories flag digest (ADO-602). They used to run only on the scheduled run starting 12:00-17:59 UTC. Since November 7, 2026 GitHub has started that cron only around 07:00 and 20:00 UTC, so neither check ran November 8-24, 2026 and nothing said so.
+**Why:** the RSS Pipeline Health Check (`rss-health-check.yml`, GitHub cron `41 */6 * * *`) runs two once-a-day checks: RSS ingest health (ADO-597) and the Stories flag digest (ADO-602). They used to run only on the scheduled run starting 12:00-17:59 UTC. Since November 7, 2026 GitHub has started that cron only around 07:00 and 20:00 UTC, so neither check ran November 8-24, 2026 and nothing said so. **The Stories flag digest is off since December 21, 2026 (ADO-602): where this section says two daily checks, only RSS ingest health still runs.**
 
 **What it does:** `netlify/functions/health-check-trigger.mjs` dispatches `rss-health-check.yml` on `main` once a day. That `workflow_dispatch` run (or a manual "Run workflow" click) does the two daily checks. GitHub's scheduled runs still do the routine silence check; after 14:00 UTC they also offer to do the daily checks as a backup (below), and the daily claim makes sure only one run a day does them.
 - Schedule `23 13 * * *` UTC: 7:23 AM Central in winter (CST), 8:23 AM in summer (CDT). After 12:00 UTC so the digest slots that end at 12:00 and 06:00 UTC are complete; minute 23 stays off the top of the hour and off the other crons (:17, :41, :47).
