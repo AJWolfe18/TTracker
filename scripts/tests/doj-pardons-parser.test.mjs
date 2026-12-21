@@ -9,6 +9,9 @@
  * ADO-590: tests 10-17 pin per-row clemency types in a section whose heading
  * names both types (fixture: the real September 3, 2026 section).
  *
+ * ADO-660: tests 23-26 pin headings with a descriptive word ("2 Posthumous Pardons")
+ * and the two odd rows under it (fixture: the real December 2, 2026 section).
+ *
  * Run: node scripts/tests/doj-pardons-parser.test.mjs
  */
 
@@ -587,6 +590,71 @@ await test('22. A guessed type whose review flag cannot be written counts as an 
   assert.equal(trips.length, 1);
   assert.match(trips[0], /2 row\(s\) inserted as a guessed type without their review flag.*No Type, Over Limit/);
   assert.deepEqual(ingestTripwires({ unflagged: [], hold_count_unknown: [], hold_unrecorded: [] }), []);
+});
+
+// ---------- ADO-660: descriptive words in the heading, odd rows ----------
+
+const dec2Section = fs.readFileSync(new URL('./doj-posthumous-section-2026-12-02.fixture.html', import.meta.url), 'utf8');
+
+await test('23. "2 Posthumous Pardons" section (December 2, 2026 fixture) reads both rows, and the next section keeps its own type', () => {
+  const { pardons, unparsedHeaders, newestPageDate } = parseDOJHtml(page(dec2Section));
+  assert.deepEqual(unparsedHeaders, []);
+  assert.equal(newestPageDate, '2026-12-02');
+  assert.deepEqual(pardons.map(p => p.clemency_type), ['pardon', 'pardon', 'commutation', 'commutation', 'commutation']);
+  assert.ok(pardons.every(p => p.pardon_date === '2026-12-02'));
+
+  const [holiday, louis] = pardons;
+  assert.equal(holiday.recipient_name, 'Eleanora Fagan, aka Billie Holiday');
+  assert.equal(holiday.conviction_district, 'Eastern District of Pennsylvania');
+  assert.equal(holiday.primary_source_url, 'https://www.justice.gov/pardon/media/1476031/dl?inline');
+
+  assert.equal(louis.recipient_name, 'Joe Louis');
+  assert.equal(louis.conviction_district, null, '"---" is DOJ for "none", not a value');
+  assert.equal(louis.original_sentence, null);
+  assert.equal(louis.offense_raw, 'All tax offenses against the United States');
+  assert.equal(louis.primary_source_url, 'https://www.federalregister.gov/documents/2026/12/08/2026-24997/granting-pardon-to-joe-louis');
+});
+
+await test('24. Descriptive words before the type are accepted, and the type is still read from the heading', () => {
+  const cases = [
+    ['December 2, 2026 – 1 Posthumous Commutation', 'commutation'],
+    ['December 2, 2026 - 2 Full and Unconditional Pardons', 'pardon'],
+    ['December 2, 2026 - 3 Pre-emptive Pardons', 'pre_emptive'],
+    ['December 2, 2026 – 3 Pre\u2011emptive Pardons', 'pre_emptive'], // non-breaking hyphen
+    ['December 2, 2026 - 2 Posthumous Pardons (Amended)', 'pardon'],
+    ['December 2, 2026 - 2 Posthumous Pardons and 1 Conditional Commutation', null], // both types: the warrant decides
+  ];
+  for (const [heading, type] of cases) {
+    const { pardons, unparsedHeaders } = parseDOJHtml(page(`<h3>${heading}</h3><table><tbody>${personRow('Any Person')}</tbody></table>`));
+    assert.deepEqual(unparsedHeaders, [], heading);
+    assert.equal(pardons[0].pardon_date, '2026-12-02', heading);
+    assert.equal(pardons[0].clemency_type, type, heading);
+  }
+});
+
+await test('25. A heading without a readable date, or that is not a grant, still lands in unparsedHeaders (the run fails), whatever words it uses', () => {
+  const headings = [
+    'Sometime in 2027 – 2 Posthumous Pardons', // new Date('Sometime in 2027') is January 1, 2027
+    'December 2026 – 2 Pardons',
+    'December 2, 2026 – Two Posthumous Pardons',
+    'December 2, 2026 – 2 Posthumous Reprieves',
+    'December 2, 26 – 2 Pardons',
+    'December 2 – 2 Pardons',
+    'December 2, 2026 – 2 Revoked Pardons',
+    'December 2, 2026 – 2 Pardons (Rescinded)',
+  ];
+  for (const heading of headings) {
+    const { pardons, unparsedHeaders } = parseDOJHtml(page(`<h3>${heading}</h3><table><tbody>${personRow('Dropped Person')}</tbody></table>`));
+    assert.equal(unparsedHeaders.length, 1, heading);
+    assert.equal(pardons.length, 0, heading);
+  }
+});
+
+await test('26. Tidying a name for display never changes its source_key, so rows already stored are not inserted again', () => {
+  // Row 204 on PROD: DOJ typed a non-breaking space plus a space, and its key was stored from that text
+  const { pardons } = parseDOJHtml(page(`<h3>December 2, 2026 - 59 Pardons</h3><table><tbody>${personRow('Gordon W.&nbsp; Lindamood')}</tbody></table>`));
+  assert.equal(pardons[0].recipient_name, 'Gordon W. Lindamood');
+  assert.equal(pardons[0].source_key, '42d5b893f0ceff1d');
 });
 
 console.log(`\ndoj-pardons-parser: ${passed} passed, ${failed} failed`);

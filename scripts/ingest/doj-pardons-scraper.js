@@ -106,33 +106,45 @@ export function clemencyTypeFromWarrantText(text) {
   return named.size === 1 ? [...named][0] : null;
 }
 
+/** Hyphen, en, em, horizontal-bar and minus characters all become "-". */
+function plainDashes(text) {
+  return text.replace(/[‐-―−]/g, '-');
+}
+
+// "7 Pardons", "2 Posthumous Pardons" (ADO-660), "2 Full and Unconditional Pardons"
+const GRANT_COUNT = String.raw`\d+\s*(?:[a-z-]+\s+){0,3}(?:pardon|commutation)s?`;
+// " - 16 Pardons and 6 Commutations"
+const COUNT_SUFFIX = new RegExp(String.raw`\s*-\s*${GRANT_COUNT}(?:\s+and\s+${GRANT_COUNT})?`, 'gi');
+
+// A section of these must never be stored as grants
+const NOT_A_GRANT = /revo[ck]|rescind|rescission|denied|denial|withdr|void|cancel/i;
+
 /**
- * Parse date from header text
+ * Section heading with plain dashes and single spaces. ADO-550: DOJ switched from hyphen
+ * to en dash in 2026 ("February 12, 2026 – 7 Pardons") and every new section was skipped.
+ */
+function normalizeHeading(text) {
+  return plainDashes(text).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Parse date from a normalized heading (normalizeHeading)
  * @param {string} headerText - e.g., "January 21, 2025 - 1 Pardon" or "May 28, 2025 - 16 Pardons and 6 Commutations"
- * @returns {string} ISO date string (YYYY-MM-DD)
+ * @returns {string|null} ISO date (YYYY-MM-DD), or null when the heading is not a readable grant date
  */
 function parsePardonDate(headerText) {
-  // ADO-550: DOJ switched newer section headers from hyphen to en dash
-  // ("February 12, 2026 – 7 Pardons") which made every 2026+ section parse to
-  // null and get silently skipped. Normalize all unicode dash/space variants
-  // BEFORE the count-suffix regex so both markups parse.
-  const normalized = headerText
-    .replace(/[‐-―−]/g, '-') // hyphen/en/em/horizontal-bar dashes, minus sign
-    .replace(/ /g, ' ');
-  // Remove count suffix patterns:
-  // "- 1 Pardon"
-  // "- 2 Commutations"
-  // "- 16 Pardons and 6 Commutations"
-  // "- 1 Commutation (Amended)"
-  // "- 1 Pardon and 2 Commutations"
-  let cleaned = normalized
-    .replace(/\s*-\s*\d+\s*(pardon|commutation)s?(\s*\(amended\))?(\s+and\s+\d+\s*(pardon|commutation)s?)?/gi, '')
+  if (NOT_A_GRANT.test(headerText)) return null;
+
+  const cleaned = headerText
+    .replace(/\([^)]*\)/g, ' ') // "(Amended)"
+    .replace(COUNT_SUFFIX, '')
     .trim();
 
-  // Parse the date - handle formats like "January 21, 2025"
   const date = new Date(cleaned);
+  // Date() reads "Sometime in 2027" as January 1, 2027, so a day number before the year is required
+  const hasDay = /\d{1,2}\D+\d{4}$/.test(cleaned);
 
-  if (isNaN(date.getTime())) {
+  if (!hasDay || isNaN(date.getTime())) {
     console.warn(`  ⚠️ Could not parse date from: "${headerText}" (cleaned: "${cleaned}")`);
     return null;
   }
@@ -151,6 +163,19 @@ function parsePardonDate(headerText) {
 function generateSourceKey(name, date) {
   const input = `${name.toLowerCase().trim()}|${date}`;
   return crypto.createHash('sha256').update(input).digest('hex').substring(0, 16);
+}
+
+/** Recipient name for display: line breaks and repeated or non-breaking spaces become one space. */
+function readName(node) {
+  const copy = node.cloneNode(true);
+  copy.querySelectorAll('br').forEach(br => br.replaceWith(' '));
+  return copy.textContent.replace(/\s+/g, ' ').trim();
+}
+
+/** Cell text, or '' when DOJ typed only dashes ("---") to mean "none". */
+function readCell(cell) {
+  const text = cell.textContent.trim();
+  return /^-+$/.test(plainDashes(text)) ? '' : text;
 }
 
 /**
@@ -194,7 +219,7 @@ export function parseDOJHtml(html) {
   for (const element of elements) {
     // H3 = Date header
     if (element.tagName === 'H3') {
-      const headerText = element.textContent.trim();
+      const headerText = normalizeHeading(element.textContent);
 
       // Skip anchor-only h3 elements
       if (!headerText || headerText.length < 5) continue;
@@ -203,9 +228,9 @@ export function parseDOJHtml(html) {
       currentClemencyType = parseClemencyType(headerText);
       currentHeadingMixed = headingNamesBothTypes(headerText);
 
-      // A header that mentions a year but didn't parse means DOJ changed the
+      // A header that names a year or a grant but didn't parse means DOJ changed the
       // markup again and we are about to silently drop its section — track it.
-      if (!currentDate && /\b20\d{2}\b/.test(headerText)) {
+      if (!currentDate && /\b20\d{2}\b|pardon|commutation/i.test(headerText)) {
         unparsedHeaders.push(headerText);
       }
 
@@ -265,7 +290,8 @@ export function parseDOJHtml(html) {
 
         // Get name and warrant URL
         const nameLink = nameCell.querySelector('a');
-        const recipientName = (nameLink?.textContent || nameCell.textContent).trim();
+        const nameNode = nameLink?.textContent ? nameLink : nameCell;
+        const recipientName = readName(nameNode);
         let warrantUrl = nameLink?.getAttribute('href') || null;
 
         // Fix relative URLs
@@ -274,9 +300,9 @@ export function parseDOJHtml(html) {
         }
 
         // Get other fields
-        const district = districtCell.textContent.trim();
-        const sentenced = sentencedCell.textContent.trim();
-        const offense = offenseCell.textContent.trim();
+        const district = readCell(districtCell);
+        const sentenced = readCell(sentencedCell);
+        const offense = readCell(offenseCell);
 
         // Skip if no name
         if (!recipientName) continue;
@@ -296,7 +322,9 @@ export function parseDOJHtml(html) {
           offense_raw: offense || null,
           primary_source_url: warrantUrl,
           source_system: SOURCE_SYSTEM,
-          source_key: generateSourceKey(recipientName, currentDate),
+          // From DOJ's raw text, never the tidied name: stored rows were keyed that way,
+          // and a changed key would insert them a second time (ADO-660)
+          source_key: generateSourceKey(nameNode.textContent, currentDate),
           // Default values
           status: 'confirmed',
           research_status: 'pending',
