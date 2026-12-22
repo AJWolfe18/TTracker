@@ -615,7 +615,7 @@ async function scrapeDOJPage() {
 
 /**
  * How many earlier runs held this row back (ADO-590). Each hold wrote an api_error
- * skip carrying the row's source_key; pipeline_skips keeps 30 days, far longer
+ * skip carrying the row's source_key; pipeline_skips keeps 35 days, far longer
  * than the MAX_WARRANT_HOLDS daily runs this has to see.
  * A failed lookup returns { count: null, error }: the caller still holds the row (one
  * bad fetch is never guessed) and fails the run via ingestTripwires, because the

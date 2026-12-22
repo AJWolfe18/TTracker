@@ -113,10 +113,12 @@ IMPORTANT: Return ONLY the JSON object with "entities" key.`;
  * @param {object} [options]
  * @param {import('@supabase/supabase-js').SupabaseClient} [options.supabase] - If provided, skip events are recorded to pipeline_skips
  * @param {string|number} [options.articleId] - Article ID to associate with skip events
- * @returns {Promise<{entities: Array, tokens: object|null}>}
+ * @param {(err: Error) => boolean} [options.rethrow] - Which API errors to throw instead of answering failed
+ * @returns {Promise<{entities: Array, tokens: object|null, failed?: true}>} failed: no usable answer, so
+ *   the empty list does not mean "nothing to tag"
  */
 export async function extractArticleEntities(title, content, openaiClient, options = {}) {
-  const { supabase = null, articleId = null } = options;
+  const { supabase = null, articleId = null, rethrow = isFatalOpenAIError } = options;
 
   // Prepare article text (truncate to 4000 chars for token efficiency)
   const articleText = `Title: ${title}\n\nContent: ${content || '(no content)'}`.slice(0, 4000);
@@ -155,7 +157,7 @@ export async function extractArticleEntities(title, content, openaiClient, optio
           entity_id: articleId,
           metadata: { cause: 'unexpected_json_structure' }
         });
-        return { entities: [], tokens: response.usage };
+        return { entities: [], tokens: response.usage, failed: true };
       }
     } catch (parseErr) {
       console.error('[entity-extraction] JSON parse error:', parseErr.message);
@@ -166,7 +168,7 @@ export async function extractArticleEntities(title, content, openaiClient, optio
         entity_id: articleId,
         metadata: { cause: 'json_parse_failed', message: parseErr.message }
       });
-      return { entities: [], tokens: response.usage };
+      return { entities: [], tokens: response.usage, failed: true };
     }
 
     // Normalize entity IDs using existing normalization module
@@ -197,7 +199,7 @@ export async function extractArticleEntities(title, content, openaiClient, optio
       entity_id: articleId,
       metadata: { message: err.message }
     });
-    if (isFatalOpenAIError(err)) throw err;
-    return { entities: [], tokens: null };
+    if (rethrow(err)) throw err;
+    return { entities: [], tokens: null, failed: true };
   }
 }

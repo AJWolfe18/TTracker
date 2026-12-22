@@ -13,8 +13,9 @@ import { handleFetchFeed } from './rss/fetch_feed.js';
 import { selectFeeds as selectFeedsForRun } from './rss/feed-health.js';
 import { clusterArticle, resetRunState, getRunStats } from './rss/hybrid-clustering.js';
 import { EMBEDDING_MODEL_V1 } from './lib/embedding-config.js';
+import { readAll } from './lib/read-all.js';
 import { recordSkip, PIPELINES, REASONS } from './lib/skip-reasons.js';
-import { isFatalOpenAIError, isOutOfCreditsError } from './lib/openai-errors.js';
+import { isFatalOpenAIError, isOutOfCreditsError, isTemporaryOpenAIError } from './lib/openai-errors.js';
 import { OpenAISpend, meterOpenAI } from './lib/openai-spend.js';
 import {
   enrichStory as enrichStoryImpl,
@@ -26,6 +27,7 @@ import {
 } from './enrichment/enrich-stories-inline.js';
 import { extractArticleEntities } from './enrichment/extract-article-entities-inline.js';
 import { extractTopicSlug } from './rss/topic-extraction.js';
+import { TaggingQueue } from './rss/tagging-queue.js';
 import { runStoryMaintenance } from './rss/story-maintenance.js';
 import { alertOutOfCredits } from './monitoring/alert-openai-credits.js';
 
@@ -35,6 +37,10 @@ import { alertOutOfCredits } from './monitoring/alert-openai-credits.js';
 
 const RUNTIME_LIMIT_MS = 4 * 60 * 1000; // 4 minutes
 const MAX_FEEDS_PER_RUN = 30;
+const MAX_TAGGED_PER_RUN = 50;
+const MAX_CLUSTERED_PER_RUN = 100;
+const STOP_TAGGING_AFTER = 3; // OpenAI or database errors in a row
+const notAboutTheArticle = (err) => isFatalOpenAIError(err) || isTemporaryOpenAIError(err);
 const DAILY_BUDGET_LIMIT = 5.00; // $5/day
 const SAVE_SPEND_EVERY_CALLS = 25; // a run killed by the step timeout loses at most this many calls
 const ESTIMATED_COST_PER_STORY = 0.003; // GPT-4o-mini average
@@ -64,6 +70,8 @@ export class RSSTracker {
     }
 
     this.supabase = createClient(supabaseUrl, supabaseKey);
+    this.tagging = new TaggingQueue();
+    this.clusterArticle = clusterArticle; // replaced in tests
 
     // OpenAI client (initialized in constructor, not top-level)
     const openaiKey = process.env.OPENAI_API_KEY;
@@ -94,10 +102,13 @@ export class RSSTracker {
       embeddings_generated: 0,
       embedding_failures: 0,
       // TTRC-298: Entity extraction tracking
-      entities_extracted: 0
+      entities_extracted: 0,
+      slugs_extracted: 0
     };
 
     this.runStatus = 'success';
+    this.taggingError = null;    // why the tagging phase broke off
+    this.groupingBlocked = null; // why new articles could not reach a story
   }
 
   // ===================================================================
@@ -398,35 +409,14 @@ export class RSSTracker {
   // ===================================================================
 
   /**
-   * Extract entities from articles for clustering signals.
-   * TTRC-298: Entities enable 25% weight in hybrid scoring.
-   * Runs after embeddings, before clustering.
+   * Tag articles (entities and a topic slug) for the clustering signals (TTRC-298, TTRC-306).
+   * Runs after embeddings, before clustering. Which articles: scripts/rss/tagging-queue.js.
    */
   async extractArticleEntitiesPhase() {
     try {
-      console.log('[RSS] === PHASE: ARTICLE ENTITY EXTRACTION ===');
-
-      // Query articles needing extraction (include excerpt-only articles)
-      // TTRC-306: Also include articles without topic_slug for slug extraction
-      const { data: articles, error } = await this.supabase
-        .from('articles')
-        .select('id, title, content, excerpt, entities, topic_slug')
-        .or('entities.is.null,entities.eq.[],topic_slug.is.null')
-        .order('created_at', { ascending: false })
-        .limit(50);
-
-      if (error) {
-        await this.recordProblem(PIPELINES.ENTITY_EXTRACTION, REASONS.PHASE_FAILED, 'rss_entity_extraction', `could not read the articles (${error.message})`);
-        return;
-      }
-
-      if (!articles?.length) {
-        console.log('[RSS] No articles need entity extraction');
-        return;
-      }
-
-      console.log(`[RSS] Extracting entities and topic slugs for ${articles.length} articles`);
-      let entitiesExtracted = 0, slugsExtracted = 0, failed = 0;
+      const articles = await this.tagging.next(this.supabase, MAX_TAGGED_PER_RUN);
+      const sent = [];
+      let failed = 0, errorsInARow = 0;
 
       for (const article of articles) {
         // Runtime guard
@@ -436,65 +426,99 @@ export class RSSTracker {
         }
         if (await this.budgetReached(PIPELINES.ENTITY_EXTRACTION, 'rss_entity_extraction')) break;
 
-        const content = article.content || article.excerpt || '';
-        const updateFields = {};
-
-        // TTRC-306: Extract entities if missing
-        const needsEntities = !article.entities || article.entities.length === 0;
-        if (needsEntities) {
-          const { entities } = await extractArticleEntities(
-            article.title,
-            content,
-            this.openai,
-            { supabase: this.supabase, articleId: article.id }
-          );
-          updateFields.entities = entities.length > 0 ? entities : [];
-          if (entities.length > 0) {
-            entitiesExtracted++;
-          }
+        sent.push(article.id);
+        let failedStep;
+        try {
+          failedStep = await this.tagArticle(article);
+          errorsInARow = 0;
+        } catch (err) {
+          // Not the article's fault, so it costs no try: the article stays held, and the next run sends it again
+          if (isFatalOpenAIError(err) || ++errorsInARow >= STOP_TAGGING_AFTER) throw err;
+          this.runStatus = 'partial_success';
+          await recordSkip(this.supabase, {
+            pipeline: PIPELINES.ENTITY_EXTRACTION, reason: REASONS.API_ERROR, entity_type: 'article', entity_id: article.id, metadata: { message: err.message, retry: 'next run' }
+          });
+          continue;
         }
-
-        // TTRC-306: Extract topic slug if missing (idempotent)
-        const needsSlug = !article.topic_slug;
-        if (needsSlug) {
-          const slug = await extractTopicSlug(article.title, content, article.excerpt || '', this.openai);
-          if (slug) {
-            updateFields.topic_slug = slug;
-            slugsExtracted++;
-          }
-        }
-
-        // Update if any fields need to be set
-        if (Object.keys(updateFields).length > 0) {
-          const { error: updateError } = await this.supabase
-            .from('articles')
-            .update(updateFields)
-            .eq('id', article.id);
-
-          if (updateError) {
-            console.error(`[RSS] Failed to update article ${article.id}:`, updateError.message);
-            failed++;
-            continue;
-          }
+        if (failedStep) {
+          this.runStatus = 'partial_success';
+          failed++;
+          await this.tagging.recordFailure(this.supabase, article.id, failedStep);
         }
 
         // Rate limiting (150ms between calls)
         await new Promise(r => setTimeout(r, 150));
       }
 
-      say(`[RSS] Extraction complete: ${entitiesExtracted} entities, ${slugsExtracted} slugs, ${failed} failed`);
-      this.stats.entities_extracted = entitiesExtracted;
-      this.stats.slugs_extracted = slugsExtracted;
-
+      say(`[RSS] Tagging complete: ${sent.length} articles sent, ${failed} failed${sent.length ? `. Sent: ${sent.join(' ')}` : ''}`);
     } catch (err) {
       if (isFatalOpenAIError(err)) throw err;
+      this.taggingError = err.message;
       await this.recordProblem(PIPELINES.ENTITY_EXTRACTION, REASONS.PHASE_FAILED, 'rss_entity_extraction', err.message);
     }
+  }
+
+  /** Tags one article. Returns null when it is finished, or the step that failed on this article.
+   *  Throws when OpenAI or the database is the problem. */
+  async tagArticle(article) {
+    const content = article.content || article.excerpt || '';
+    const tags = {};
+
+    if (!article.entities?.length) {
+      const { entities, failed } = await extractArticleEntities(
+        article.title,
+        content,
+        this.openai,
+        { supabase: this.supabase, articleId: article.id, rethrow: notAboutTheArticle }
+      );
+      if (failed) return 'entities';
+      tags.entities = entities;
+    }
+
+    // The slug marks the article as tagged, so it is only saved once the entities are known.
+    const slug = await extractTopicSlug(article.title, content, article.excerpt || '', this.openai, { rethrow: notAboutTheArticle });
+    if (slug) tags.topic_slug = slug;
+
+    if (Object.keys(tags).length > 0) {
+      const { error } = await this.supabase.from('articles').update(tags).eq('id', article.id);
+      // Postgres classes 22 and 23: these values can never be saved
+      if (/^2[23]/.test(error?.code)) return 'save';
+      if (error) throw new Error(`the tags could not be saved (${error.message})`);
+    }
+    if (tags.entities?.length) this.stats.entities_extracted++;
+    if (slug) this.stats.slugs_extracted++;
+    return slug ? null : 'topic_slug';
   }
 
   // ===================================================================
   // Clustering
   // ===================================================================
+
+  /**
+   * The embedded articles that are in no story yet, without the ones still waiting for their tags:
+   * grouped untagged, they would split into duplicate stories (ADO-664).
+   */
+  async articlesToCluster() {
+    const hold = await this.tagging.idsToHold(this.supabase);
+    // Ask for the held ones on top, so they cannot crowd out the articles that are ready.
+    // NOTE: the RPC only returns articles WITH embeddings (migration 042)
+    const waiting = await readAll(() => this.supabase
+      .rpc('get_unclustered_articles', { limit_count: MAX_CLUSTERED_PER_RUN + hold.size })
+      .select('id, published_date'));
+
+    const ready = waiting.filter(({ id }) => !hold.has(id));
+    const held = waiting.length - ready.length;
+    if (held) {
+      if (this.taggingError) this.groupingBlocked = `${held} articles wait for tags, and tagging failed (${this.taggingError})`;
+      say(`[RSS] ${held} articles wait for their tags before they are grouped`);
+      await recordSkip(this.supabase, {
+        pipeline: PIPELINES.CLUSTERING, reason: REASONS.WAITING_FOR_TAGS, entity_type: 'pipeline', entity_id: 'rss_clustering', metadata: { articles: held }
+      });
+    }
+    return ready
+      .sort((a, b) => Date.parse(b.published_date) - Date.parse(a.published_date))
+      .slice(0, MAX_CLUSTERED_PER_RUN);
+  }
 
   /**
    * Cluster unclustered articles into stories using hybrid scoring.
@@ -503,14 +527,8 @@ export class RSSTracker {
    */
   async clusterArticles() {
     try {
-      // Get unclustered articles via RPC
-      // NOTE: RPC now only returns articles WITH embeddings (migration 042)
-      const { data: articles, error } = await this.supabase
-        .rpc('get_unclustered_articles', { limit_count: 100 });
-
-      if (error) throw error;
-
-      if (!articles || articles.length === 0) {
+      const articles = await this.articlesToCluster();
+      if (articles.length === 0) {
         console.log('✅ No unclustered articles found');
         return;
       }
@@ -519,23 +537,20 @@ export class RSSTracker {
 
       // TTRC-299: Use hybrid clustering (validated in TTRC-236)
       // clusterArticle() is the single source of truth for all clustering decisions
+      let failed = 0, lastError = null;
       for (const article of articles) {
         // Runtime guard
         if (Date.now() - this.startTime > RUNTIME_LIMIT_MS) {
-          console.log('⏱ Runtime limit reached, stopping clustering');
-          this.runStatus = 'partial_success';
+          await this.recordProblem(PIPELINES.CLUSTERING, REASONS.TIME_LIMIT, 'rss_clustering', 'out of time, the rest waits for the next run');
           break;
         }
 
         try {
           // Call hybrid clustering - handles candidate generation, scoring, and story assignment
-          const result = await clusterArticle(article.id);
+          const result = await this.clusterArticle(article.id);
 
           // TTRC-299: Guard against null/invalid clustering result
-          if (!result || !result.story_id) {
-            console.warn(`⚠️ Clustering returned no decision for article ${article.id}`);
-            continue;
-          }
+          if (!result || !result.story_id) throw new Error('clustering returned no decision');
 
           // Log clustering decision with score for observability
           const scoreStr = (typeof result.score === 'number') ? result.score.toFixed(3) : 'N/A';
@@ -543,14 +558,23 @@ export class RSSTracker {
 
           this.stats.stories_clustered++;
         } catch (err) {
+          // Continue with the next article; the next run tries this one again
           console.error(`❌ Clustering failed for ${article.id}:`, err.message);
-          // Continue with next article - don't fail the whole run
+          failed++;
+          lastError = err.message;
+          this.runStatus = 'partial_success';
+          await recordSkip(this.supabase, {
+            pipeline: PIPELINES.CLUSTERING, reason: REASONS.GROUPING_FAILED, entity_type: 'article', entity_id: article.id, metadata: { message: err.message }
+          });
         }
       }
+      // One article alone can be a bad article, and it would raise the alert every quiet run
+      if (failed > 1 && !this.stats.stories_clustered) this.groupingBlocked = `no article could be grouped (${lastError})`;
 
       console.log(`✅ Clustered ${this.stats.stories_clustered} articles`);
 
     } catch (err) {
+      this.groupingBlocked = `articles could not be grouped (${err.message})`;
       await this.recordProblem(PIPELINES.CLUSTERING, REASONS.PHASE_FAILED, 'rss_clustering', err.message);
     }
   }
@@ -795,6 +819,9 @@ export class RSSTracker {
 
       // 6. Embedding retirement + story aging (ADO-646). Never throws.
       await this.maintainStories();
+
+      // New articles are stuck because of an error: end as a failed run, so the workflow alerts (ADO-664)
+      if (this.groupingBlocked) throw new Error(this.groupingBlocked);
 
       // 7. Save the OpenAI spend, then log final stats
       await this.saveSpend();
