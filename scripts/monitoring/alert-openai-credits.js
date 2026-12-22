@@ -19,8 +19,6 @@ import { runOncePerDay, PROBLEM_ALERTS } from '../lib/daily-check-claim.js';
 
 const BILLING_PAGE = 'https://platform.openai.com/settings/organization/billing/overview';
 const WAITING_WINDOW_DAYS = 30;
-// The news job tags at most this many articles a run but embeds more, so a bigger backlog is grouped partly untagged
-const TAGGED_PER_RUN = 50;
 
 /** How many saved articles are in no story yet, or null when that cannot be read. Never throws. */
 async function waitingArticles(supabase, now) {
@@ -41,13 +39,10 @@ async function waitingArticles(supabase, now) {
 
 function alertText(waiting) {
   const saved = waiting === null ? 'New articles (the number could not be read) are' : waiting === 1 ? '1 article is' : `${waiting} articles are`;
-  const next = waiting !== null && waiting <= TAGGED_PER_RUN
-    ? 'Nothing else is needed: the job runs every 2 hours and picks up where it stopped.'
-    : `**Before you add credits:** if more than ${TAGGED_PER_RUN} articles are waiting, ask Claude to pause the schedule and tag the backlog, or some stories will split into duplicates.`;
   return [
     `The news job stopped because the OpenAI account has no credits left, or reached its spending limit. ${saved} saved and waiting.`,
     `**To fix it:** add credits at ${BILLING_PAGE}`,
-    `${next} Until it is fixed this alert repeats once a day.`,
+    'Nothing else is needed: the job runs every 2 hours and picks up where it stopped. Until it is fixed this alert repeats once a day.',
   ].join('\n\n');
 }
 

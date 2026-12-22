@@ -133,9 +133,11 @@ export function normalizeSlug(raw) {
  * @param {string} content - Article content (preferred)
  * @param {string} excerpt - RSS excerpt (fallback)
  * @param {object} openai - OpenAI client instance
+ * @param {object} [options]
+ * @param {(err: Error) => boolean} [options.rethrow] - Which API errors to throw instead of returning null
  * @returns {string|null} - Normalized slug or null
  */
-export async function extractTopicSlug(title, content = '', excerpt = '', openai = null) {
+export async function extractTopicSlug(title, content = '', excerpt = '', openai = null, { rethrow = isFatalOpenAIError } = {}) {
   if (!title) return null;
   if (!openai) {
     console.error('[topic-extraction] No OpenAI client provided');
@@ -170,7 +172,7 @@ export async function extractTopicSlug(title, content = '', excerpt = '', openai
     return canonicalSlug;
   } catch (error) {
     console.error(`[topic-extraction] Error extracting slug:`, error.message);
-    if (isFatalOpenAIError(error)) throw error;
+    if (rethrow(error)) throw error;
     return null;
   }
 }
