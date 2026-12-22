@@ -4,8 +4,8 @@
 **ADO-661 is closed.** Live on PROD (PR #217) and on `test`. All 62 public December 2, 2026 entries that had no warrant
 link now have one.
 
-**ADO-660 is still Resolved, not closed.** When this was written, no scheduled Track Pardons run had happened since its
-fix (the last one was December 20), and Billie Holiday (240) and Joe Louis (241) were not written up yet.
+**ADO-660 is closed too.** The scheduled Track Pardons run at 6:58 PM CT on December 21 passed, and Billie Holiday (240) and
+Joe Louis (241) are public.
 
 ## What changed (`scripts/ingest/doj-pardons-scraper.js`)
 - `addMissingLink()`: a stored row with an empty `primary_source_url` gets the link once DOJ's page has it. One field,
@@ -32,5 +32,4 @@ Rows match on DOJ's raw name plus date. When DOJ renames a grant, it comes in as
 218 (public) and 239 (hidden) are the same pardon. Keep 239 hidden: if it is deleted, the next run inserts it again.
 
 ## Next
-Close ADO-660 when a scheduled Track Pardons run succeeds and 240 and 241 are public. A failure with "DOJ fetch failed: 401"
-is DOJ refusing twice, not the ADO-660 bug: check the next run.
+Nothing left on either card. If a run fails with "DOJ fetch failed: 401", DOJ refused twice: check the next run.
