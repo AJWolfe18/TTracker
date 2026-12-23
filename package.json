@@ -37,7 +37,7 @@
     "lint": "tsc --noEmit",
     "build:check": "npm run lint && npm run test:ui && npm run build",
     "build:secure": "npm run build && node scripts/build-security-check.js",
-    "qa:og-card": "node scripts/tests/og-image-card.test.mjs",
+    "qa:og-card": "node scripts/tests/og-image-card.test.mjs && node scripts/tests/share-bots.test.mjs",
     "qa:alerts": "node scripts/tests/discord-alerts.test.mjs",
     "qa:fronts": "node scripts/tests/assign-fronts.test.mjs && node scripts/tests/front-agent-prompt.test.mjs && node scripts/tests/admin-fronts-updates-pins.test.mjs",
     "qa:rss-primitive": "node scripts/tests/rss-primitive.test.mjs",

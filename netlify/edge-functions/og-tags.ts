@@ -1,16 +1,5 @@
 import type { Context, Config } from "@netlify/edge-functions";
-
-const CRAWLER_PATTERNS = [
-  'facebookexternalhit',
-  'Facebot',
-  'Twitterbot',
-  'LinkedInBot',
-  'Slackbot',
-  'Discordbot',
-  'redditbot',
-  'WhatsApp',
-  'Threads',
-];
+import { SHARE_BOT_PATTERN } from "./_shared/share-bots.mjs";
 
 const ALARM_LABELS: Record<number, string> = {
   5: 'CRISIS',
@@ -80,11 +69,6 @@ const ROUTE_CONFIGS: Record<string, RouteConfig> = {
     },
   },
 };
-
-function isCrawler(userAgent: string): boolean {
-  const ua = userAgent.toLowerCase();
-  return CRAWLER_PATTERNS.some((p) => ua.includes(p.toLowerCase()));
-}
 
 function parseRoute(pathname: string): { type: string; id: string } | null {
   const match = pathname.match(/^\/(detail|eos|scotus|pardons)\/(.+)$/);
@@ -160,11 +144,6 @@ function recordVersion(record: Record<string, unknown>): number {
 }
 
 export default async (req: Request, context: Context) => {
-  const ua = req.headers.get('user-agent') || '';
-  if (!isCrawler(ua)) {
-    return context.next();
-  }
-
   const url = new URL(req.url);
   const route = parseRoute(url.pathname);
   if (!route) return context.next();
@@ -219,5 +198,6 @@ export default async (req: Request, context: Context) => {
 }
 
 export const config: Config = {
+  header: { 'user-agent': SHARE_BOT_PATTERN },
   path: ["/detail/*", "/eos/*", "/scotus/*", "/pardons/*"],
 };
