@@ -103,16 +103,20 @@ function validateId(id: string | number): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+/** True when the item does not exist. A failed request throws instead, so the page can ask again. */
+function isMissing(res: Response, source: string): boolean {
+  if (res.ok) return false;
+  if (res.status === 404) return true;
+  throw new Error(`${source}: ${res.status}`);
+}
+
 export async function fetchStoryDetail(
   id: string | number,
   signal?: AbortSignal,
 ): Promise<DisplayItem | null> {
   const endpoint = `${url}/functions/v1/stories-detail/${id}`;
   const res = await fetch(endpoint, { headers: baseHeaders, signal });
-  if (!res.ok) {
-    if (res.status === 404) return null;
-    throw new Error(`stories-detail: ${res.status}`);
-  }
+  if (isMissing(res, 'stories-detail')) return null;
   const data = await res.json();
   if (!data?.story) return null;
   return detailToItem(data);
@@ -122,7 +126,7 @@ export async function fetchEoDetail(id: string | number, signal?: AbortSignal): 
   const safeId = encodeURIComponent(String(id));
   const query = `executive_orders?select=id,order_number,title,date,category,alarm_level,action_tier,section_what_it_means,section_what_they_say,section_reality_check,section_why_it_matters,source_url&id=eq.${safeId}&is_public=eq.true`;
   const res = await fetch(`${url}/rest/v1/${query}`, { headers: baseHeaders, signal });
-  if (!res.ok) return null;
+  if (isMissing(res, 'executive_orders')) return null;
   const data: Record<string, unknown>[] = await res.json();
   if (!data.length) return null;
   return eoDetailToItem(data[0]);
@@ -133,7 +137,7 @@ export async function fetchScotusDetail(id: string | number, signal?: AbortSigna
   if (!numId) return null;
   const query = `scotus_cases?select=id,case_name,case_name_short,docket_number,citation,term,decided_at,argued_at,vote_split,majority_author,dissent_authors,case_type,ruling_impact_level,ruling_label,disposition,summary_spicy,who_wins,who_loses,why_it_matters,dissent_highlights,source_url,pdf_url&id=eq.${numId}&is_public=eq.true`;
   const res = await fetch(`${url}/rest/v1/${query}`, { headers: baseHeaders, signal });
-  if (!res.ok) return null;
+  if (isMissing(res, 'scotus_cases')) return null;
   const data: Record<string, unknown>[] = await res.json();
   if (!data.length) return null;
   return scotusDetailToItem(data[0]);
@@ -142,7 +146,7 @@ export async function fetchScotusDetail(id: string | number, signal?: AbortSigna
 export async function fetchPardonDetail(id: string | number, signal?: AbortSignal): Promise<DisplayItem | null> {
   const endpoint = `${url}/functions/v1/pardons-detail?id=${id}`;
   const res = await fetch(endpoint, { headers: baseHeaders, signal });
-  if (!res.ok) return null;
+  if (isMissing(res, 'pardons-detail')) return null;
   const data = await res.json();
   if (!data?.pardon) return null;
   return pardonDetailToItem(data.pardon);
