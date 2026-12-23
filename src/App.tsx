@@ -9,7 +9,8 @@ import { TrackerHome } from '@/pages/TrackerHome';
 import { useFeatureFlag, useFlagsReady } from '@/hooks/useFeatureFlag';
 import { LoadingSkeleton } from '@/edge-states/LoadingSkeleton';
 import { BootSkeleton } from '@/edge-states/BootSkeleton';
-import { fetchList, fetchStoryDetail, fetchEoDetail, fetchScotusDetail, fetchPardonDetail } from '@/lib/api';
+import { fetchList } from '@/lib/api';
+import { DETAIL_FETCHERS, takeBootDetail, takeBootList, type DetailType } from '@/lib/route-boot';
 import { getFilterConfig } from '@/lib/filters';
 import { useFilters } from '@/hooks/useFilters';
 import { trackPageView } from '@/lib/analytics';
@@ -19,8 +20,6 @@ import type { FetchOptions } from '@/lib/api';
 
 const Detail = lazy(() => import('@/pages/Detail').then(m => ({ default: m.Detail })));
 const About = lazy(() => import('@/pages/About').then(m => ({ default: m.About })));
-
-type DetailFetcher = (id: string | number, signal?: AbortSignal) => Promise<DisplayItem | null>;
 
 export function App() {
   const themeValue = useThemeProvider();
@@ -46,16 +45,16 @@ export function App() {
               <About />
             </Route>
             <Route path="/eos/:id">
-              {(params) => <DetailRoute id={params.id} fetcher={fetchEoDetail} onOpenItem={makeOpenHandler('eos')} />}
+              {(params) => <DetailRoute type="eos" id={params.id} onOpenItem={makeOpenHandler('eos')} />}
             </Route>
             <Route path="/scotus/:id">
-              {(params) => <DetailRoute id={params.id} fetcher={fetchScotusDetail} onOpenItem={makeOpenHandler('scotus')} />}
+              {(params) => <DetailRoute type="scotus" id={params.id} onOpenItem={makeOpenHandler('scotus')} />}
             </Route>
             <Route path="/pardons/:id">
-              {(params) => <DetailRoute id={params.id} fetcher={fetchPardonDetail} onOpenItem={makeOpenHandler('pardons')} />}
+              {(params) => <DetailRoute type="pardons" id={params.id} onOpenItem={makeOpenHandler('pardons')} />}
             </Route>
             <Route path="/detail/:id">
-              {(params) => <DetailRoute id={params.id} fetcher={fetchStoryDetail} onOpenItem={makeOpenHandler('detail')} />}
+              {(params) => <DetailRoute type="detail" id={params.id} onOpenItem={makeOpenHandler('detail')} />}
             </Route>
             <Route path="/eos">
               <TypePage tabType="eos" onOpenItem={makeOpenHandler('eos')} />
@@ -137,7 +136,10 @@ function TypePage({
     };
     if (filters.committedSearch) opts.filters!.q = filters.committedSearch;
 
-    fetchList(tabType, opts)
+    // The first, unfiltered page may already be on its way (route-boot.ts); if that failed, ask again
+    const isDefaultPage = filters.page === 1 && filtersKey === '{}' && !filters.committedSearch;
+    const load = () => fetchList(tabType, opts);
+    ((isDefaultPage && takeBootList(tabType)?.catch(load)) || load())
       .then(result => {
         if (ac.signal.aborted) return;
         setItems(result.items);
@@ -184,12 +186,12 @@ function TypePage({
 }
 
 function DetailRoute({
+  type,
   id,
-  fetcher,
   onOpenItem,
 }: {
+  type: DetailType;
   id: string;
-  fetcher: DetailFetcher;
   onOpenItem: (id: string | number) => void;
 }) {
   const [item, setItem] = useState<DisplayItem | null>(null);
@@ -200,13 +202,14 @@ function DetailRoute({
     setItem(null);
     setDetailLoading(true);
 
-    fetcher(id, ac.signal)
+    const load = () => DETAIL_FETCHERS[type](id, ac.signal);
+    (takeBootDetail(type, id)?.catch(load) ?? load())
       .then(detail => { if (!ac.signal.aborted && detail) setItem(detail); })
       .catch(err => { if (err.name !== 'AbortError' && !ac.signal.aborted) setItem(null); })
       .finally(() => { if (!ac.signal.aborted) setDetailLoading(false); });
 
     return () => ac.abort();
-  }, [id, fetcher]);
+  }, [type, id]);
 
   return (
     <Detail
