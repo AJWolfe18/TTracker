@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildTallyTiles } from '../lib/tally-tiles';
+import { EMPTY_TALLY } from '../lib/timeline';
 
 const labels = (tally: Parameters<typeof buildTallyTiles>[1]) => buildTallyTiles(702, tally).map(t => t.label);
 
@@ -14,7 +15,7 @@ describe('buildTallyTiles', () => {
   });
 
   it('drops the tiles without a number when the tally failed to load', () => {
-    expect(labels({ developments: null, openFronts: null, alarm5Last30: null })).toEqual(['Days into term 2']);
+    expect(labels(EMPTY_TALLY)).toEqual(['Days into term 2']);
   });
 
   it('shows zero severe developments but not zero open fronts', () => {

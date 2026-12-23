@@ -933,6 +933,9 @@ export interface TrackerTally {
   openFronts: number | null;
 }
 
+/** A tally that finished loading without any numbers. */
+export const EMPTY_TALLY: TrackerTally = { developments: null, alarm5Last30: null, openFronts: null };
+
 /**
  * One GET on the precomputed tracker_stats row (migration 113, ADO-570).
  * Replaces 9 HEAD count=exact requests, two of which scanned every active
@@ -942,17 +945,16 @@ export interface TrackerTally {
  * except on abort.
  */
 export async function fetchTrackerTally(signal?: AbortSignal): Promise<TrackerTally> {
-  const empty: TrackerTally = { developments: null, alarm5Last30: null, openFronts: null };
   const { url, anonKey } = await import('./supabase');
   try {
     const res = await fetch(
       `${url}/rest/v1/tracker_stats?select=developments,alarm5_last30,open_fronts&id=eq.1&limit=1`,
       { headers: { 'apikey': anonKey, 'Authorization': `Bearer ${anonKey}` }, signal },
     );
-    if (!res.ok) return empty;
+    if (!res.ok) return EMPTY_TALLY;
     const rows: Raw[] = await res.json();
     const row = rows[0];
-    if (!row) return empty;
+    if (!row) return EMPTY_TALLY;
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
     return {
       developments: num(row.developments),
@@ -961,6 +963,6 @@ export async function fetchTrackerTally(signal?: AbortSignal): Promise<TrackerTa
     };
   } catch (err) {
     if ((err as Error).name === 'AbortError') throw err;
-    return empty;
+    return EMPTY_TALLY;
   }
 }
