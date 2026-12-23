@@ -154,6 +154,8 @@
           // this option; older SDKs needed a manual $pageview on route change.
           capture_pageview: 'history_change',
           capture_pageleave: true,
+          // We run no surveys, and the add-on is a 52 KB download for every reader.
+          disable_surveys: true,
           // No accounts on this site, so nobody is ever identified. This keeps
           // PostHog from creating person profiles for anonymous traffic, which
           // is what keeps us inside the free tier (PRD section 3).

@@ -45,6 +45,7 @@ import {
   type TrackerView,
 } from '@/lib/timeline';
 import { takeBootTally, takeBootTracker } from '@/lib/tracker-boot';
+import { buildTallyTiles } from '@/lib/tally-tiles';
 
 /** Every Tracker event is tagged with this tab so it never blends into the News feed. */
 const TRACKER_TAB = 'tracker';
@@ -211,7 +212,8 @@ export function TrackerSpine({ standalone = false }: TrackerSpineProps) {
     if (!enabled) return;
     const ac = new AbortController();
     (takeBootTally() ?? fetchTrackerTally(ac.signal))
-      .then(t => { if (!ac.signal.aborted && t) setTally(t); })
+      // A failed load still ends the loading state, or the blank tiles would stay
+      .then(t => { if (!ac.signal.aborted) setTally(t ?? { developments: null, openFronts: null, alarm5Last30: null }); })
       .catch(() => {});
     return () => ac.abort();
   }, [enabled]);
@@ -407,21 +409,7 @@ export function TrackerSpine({ standalone = false }: TrackerSpineProps) {
 
   // ── Tally ──
   const dayCount = Math.round((Date.now() - INAUGURATION.getTime()) / 86400000);
-  const tallyTiles: { n: string; label: string; bad?: boolean }[] = [
-    { n: String(dayCount), label: 'Days into term 2' },
-  ];
-  if (tally?.openFronts != null && tally.openFronts > 0) {
-    tallyTiles.push({ n: String(tally.openFronts), label: 'Open fronts' });
-  }
-  // "Developments logged" hidden for now (Josh, August 31, 2026) — may return
-  // later to show the breadth of the tracked record. tracker_stats still
-  // computes it; re-enable by uncommenting.
-  // if (tally?.developments != null) {
-  //   tallyTiles.push({ n: tally.developments.toLocaleString('en-US'), label: 'Developments logged' });
-  // }
-  if (tally?.alarm5Last30 != null) {
-    tallyTiles.push({ n: String(tally.alarm5Last30), label: 'At alarm 5 · last 30 days', bad: true });
-  }
+  const tallyTiles = buildTallyTiles(dayCount, tally);
 
   // ── Controls ──
   const seg = (
@@ -760,7 +748,9 @@ export function TrackerSpine({ standalone = false }: TrackerSpineProps) {
         </div>
 
         {/* Spine */}
-        <div style={{ position: 'relative', padding: '18px 0 34px' }}>
+        {/* Until the first entries arrive, hold a screen of space: otherwise the
+            footer paints up here and is thrown down the page when they do */}
+        <div style={{ position: 'relative', padding: '18px 0 34px', minHeight: loaded ? undefined : '100vh' }}>
           <span aria-hidden="true" style={{
             position: 'absolute', top: 0, bottom: 0, width: 2, background: theme.line,
             // translateX(-50%) in BOTH layouts: the dots center on x=8 (narrow)
