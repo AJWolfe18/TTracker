@@ -11,9 +11,9 @@ The gate before a commit. Run it in the main session.
 still coding.
 
 ## 1. Run the standard steps
-Do steps 1 to 4 of `CLAUDE.md`, "For TEST", with the skip rule and the Codex round limits written there. Skip any step
-already done on this same code. Nothing shared is touched here: the push, TEST migrations, TEST deploys, the acceptance
-check and the card's move to Testing are steps 5 and 6, after this gate.
+Do steps 1 to 4 of `CLAUDE.md`, "For TEST", with the skip rule, the light path and the Codex round limits written there.
+Skip any step already done on this same code. Nothing shared is touched here: the push, TEST migrations, TEST deploys,
+the acceptance check and the card's move to Testing are steps 5 and 6, after this gate.
 
 ## 2. Go through the checklist
 **Code**
@@ -48,9 +48,9 @@ check and the card's move to Testing are steps 5 and 6, after this gate.
 ```
 PRE-COMMIT VALIDATION (ADO-XXX)
 
-Tests:       qa:smoke passed (list any failure and its cause)
+Tests:       qa:smoke:quiet passed (list any failure and its cause)
 Code review: /code-review medium, N real (fixed), M not real | skipped: trivial
-Codex:       passed after N rounds | skipped: trivial
+Codex:       passed after N rounds | skipped: trivial | light path
 Checklist:   OK | list the misses
 Cost:        $X | none
 

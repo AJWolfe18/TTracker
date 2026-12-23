@@ -39,11 +39,17 @@ Before starting, make sure the task is clear, fits one session, and matches the 
 (`docs/code-patterns.md`). Read the files and components it names. If something is unclear and the answer would change
 what gets built, ask Josh with AskUserQuestion and wait for the answer. Otherwise state the assumption and continue.
 
+Then write a **Done when** list of 3 to 6 checks and show it to Josh before writing code. Each check names something you can
+run or look at, with the expected result. Cover every acceptance criterion on the card. For a bug, the first check is a test
+that fails today. Say which review path applies (full or light) and why, in one line. Do not wait for an answer unless a check
+depends on a choice only Josh can make. The work is finished when every check passes, not before.
+
 ### 3. Set Up the Todo List
 - One todo per implementation task from the prompt
-- One todo for each of steps 1 to 6 of `CLAUDE.md`, "For TEST", in that order, with the skip rule and Codex round limits
-  written there. The card leaves Active only at step 6, after every acceptance criterion is checked as MET against the
-  actual code or output. An unmet one is fixed or written on the card, and the card stays where it is.
+- One todo for each of steps 1 to 6 of `CLAUDE.md`, "For TEST", in that order, with the skip rule, the light path and
+  the Codex round limits written there. The card leaves Active only at step 6, after every acceptance criterion is
+  checked as MET against the actual code or output. An unmet one is fixed or written on the card, and the card stays
+  where it is.
 - A last todo for `/end-work`, which runs whichever of those steps are still open, then saves memory and the handoff
 
 ### 4. Update ADO

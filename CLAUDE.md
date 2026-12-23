@@ -46,10 +46,12 @@ across phases. A bug with a known cause or a 1-2 file change needs no plan. One 
 The order and the round limits are defined here only; skills and guides point to this section. Nothing shared is touched
 until step 5, because TEST's site, database and functions are shared.
 
-1. Change the code and run the tests: the relevant `qa:*` suite, then `npm run qa:smoke` and `npm run lint`. Try 2-3
-   edge cases. `npm run qa:smoke:db` writes test rows to the shared TEST database, so run it after step 5, and only when
-   the change alters what it calls. It fails while TEST is paused.
-2. Run `/simplify` (Josh wants human-readable code), then re-run the tests.
+1. Change the code and run only the tests for what you changed. Try 2-3 edge cases. Run the full set once, after the
+   last review fix and before step 5: `npm run qa:smoke:quiet` and `npm run lint`, plus `npm run test:ui` and
+   `npm run build` if `src/` changed. Repeat it only if code changed after it. `npm run qa:smoke:db` writes test rows to the
+   shared TEST database, so run it after step 5, and only when the change alters what it calls. It fails while TEST is
+   paused.
+2. Run `/simplify` (Josh wants human-readable code), then re-run the tests for what you changed.
 3. Run `/code-review medium` or higher. Fix the real findings and tell Josh the level you ran.
 4. Run local Codex yourself: write a brief that opens with "run git status first and stop if you cannot see the working
    tree", then `npm run codex:review -- <brief.md>`. Fix findings, re-run (see the round limits below), report to Josh.
@@ -58,6 +60,11 @@ until step 5, because TEST's site, database and functions are shared.
    open, then saves memory and writes the handoff.
 
 **Skip steps 2 to 4** only for typo fixes, single-line changes, config tweaks and docs-only changes.
+
+**Light path: what breaks if it is wrong?** When a change only affects how a page looks or reads (layout, styling, wording),
+replace steps 2 to 4 with one `/code-review medium` and `/verify`. Anything that fetches, saves, sorts, filters, counts or
+dates data takes the full path. So do sign-in, database, pipeline, edge function, agent prompt and workflow changes, and
+bugs whose cause was not obvious. If unsure, take the full path.
 
 **Codex round limits:**
 - **Default, and always for PROD data, migrations, edge functions and the pipeline:** run until clean.
@@ -94,6 +101,7 @@ New reader-facing features ship with their flag OFF in `public/shared/flags-prod
 
 ## Always
 
+- **Do what was asked.** If you notice other work worth doing, list it at the end and leave it alone.
 - **Never skip work silently.** Every `continue` or early `return` that skips work first writes a `pipeline_skips` row
   with `recordSkip()` from `scripts/lib/skip-reasons.js` (ADO-466).
 - **Pagination** is cursor-based (`lt('id', cursor)` + `order` + `limit`), never OFFSET or `range()`.
@@ -121,6 +129,7 @@ New reader-facing features ship with their flag OFF in `public/shared/flags-prod
 
 ```bash
 npm run qa:smoke                                    # smoke suite, no database; other qa:* scripts are in package.json
+npm run qa:smoke:quiet                              # same suites side by side (25 s), prints only failures
 npm run lint                                        # ESLint + type check; CI runs both and qa:smoke
 npm run codex:review -- <brief.md>                  # local Codex review
 gh workflow run "RSS Tracker - TEST" --ref test     # run the TEST news job (PROD runs every 2 hours)

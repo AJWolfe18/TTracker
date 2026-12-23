@@ -9,8 +9,8 @@ Close out a session. Do the steps in order. If a step was already done this sess
 instead of repeating it.
 
 ## 1. Test and review
-Do steps 1 to 4 of `CLAUDE.md`, "For TEST", with the skip rule and the Codex round limits written there. Then tell Josh the
-review level, what was real and fixed, and the Codex result.
+Do steps 1 to 4 of `CLAUDE.md`, "For TEST", with the skip rule, the light path and the Codex round limits written there.
+Then tell Josh the review level, what was real and fixed, and the Codex result.
 
 ## 2. Update living docs (only if the system changed shape)
 For a changed schema, pipeline, API or structure: update `docs/ARCHITECTURE.md` and the affected reference doc. A real
