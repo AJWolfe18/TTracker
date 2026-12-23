@@ -121,7 +121,7 @@ function matchesSubtab(eo, latestLogStatus, subtab) {
   }
 }
 
-// public/admin.html EditExecutiveOrderModal — sorted-stringify array compare.
+// src/admin/tabs/ExecutiveOrdersTab.jsx EditExecutiveOrderModal — sorted-stringify array compare.
 function arraysEqualUnordered(a, b) {
   return JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 }
@@ -455,16 +455,16 @@ test('isClaudeEnriched predicate (ADO-481 version-collision fix)', () => {
 });
 
 // ─── Drift detection (ADO-481 I1) ──────────────────────────────────────────
-// CLAUDE_AGENT_VERSIONS lives in 3 source files (2 edge functions + admin.html).
+// CLAUDE_AGENT_VERSIONS lives in 3 source files (2 edge functions + the admin page).
 // They MUST stay byte-identical or the publish flow silently desyncs (UI shows
 // rows the edge function then rejects, or vice versa). This test greps each
 // source file and asserts the array literals match.
-test('CLAUDE_AGENT_VERSIONS is in lockstep across edge functions and admin.html', () => {
+test('CLAUDE_AGENT_VERSIONS is in lockstep across edge functions and the admin page', () => {
   const repoRoot = new URL('../../', import.meta.url).pathname.replace(/^\/([A-Za-z]):/, '$1:');
   const files = [
     [`${repoRoot}supabase/functions/admin-executive-orders/index.ts`, /CLAUDE_AGENT_VERSIONS\s*=\s*(\[[^\]]+\])/],
     [`${repoRoot}supabase/functions/admin-update-executive-orders/index.ts`, /CLAUDE_AGENT_VERSIONS\s*=\s*(\[[^\]]+\])/],
-    [`${repoRoot}public/admin.html`, /CLAUDE_AGENT_VERSIONS\s*=\s*(\[[^\]]+\])/],
+    [`${repoRoot}src/admin/shared/contentOptions.js`, /CLAUDE_AGENT_VERSIONS\s*=\s*(\[[^\]]+\])/],
   ];
   const lists = files.map(([path, re]) => {
     const content = readFileSync(path, 'utf8');
@@ -474,7 +474,7 @@ test('CLAUDE_AGENT_VERSIONS is in lockstep across edge functions and admin.html'
     return match[1].replace(/\s+/g, '').replace(/,\]/g, ']');
   });
   assert.equal(lists[0], lists[1], `Drift between admin-executive-orders and admin-update-executive-orders: ${lists[0]} vs ${lists[1]}`);
-  assert.equal(lists[0], lists[2], `Drift between edge functions and admin.html: ${lists[0]} vs ${lists[2]}`);
+  assert.equal(lists[0], lists[2], `Drift between edge functions and the admin page: ${lists[0]} vs ${lists[2]}`);
   // Also assert the test mirror at top of THIS file matches
   const testMirror = JSON.stringify(CLAUDE_AGENT_VERSIONS).replace(/"/g, "'");
   assert.equal(lists[0], testMirror, `Drift between sources and unit-test mirror: ${lists[0]} vs ${testMirror}`);

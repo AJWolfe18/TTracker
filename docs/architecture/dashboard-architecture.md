@@ -256,28 +256,10 @@ If state becomes complex:
 - Implement proper action/reducer pattern
 - Add state persistence layer
 
-## Admin Dashboard Refactoring
+## Admin Dashboard
 
-The admin dashboard (`admin.html`) is a single ~6.7K-line file; the same principles apply if it is split:
-
-### When to Split Admin Dashboard
-- If it exceeds 1000 lines
-- If multiple features are added (batch operations, analytics, user management)
-- If performance becomes an issue
-
-### Proposed Admin Structure (When Needed)
-```
-public/
-├── admin.html
-├── admin-main.js (orchestration)
-├── admin-components.js (entry cards, forms)
-├── admin-operations.js (CRUD operations)
-├── admin-auth.js (authentication/permissions)
-└── admin-utils.js (shared utilities)
-```
-
-### Current State
-As of August 2025, the admin dashboard is still under 1000 lines and doesn't require splitting yet. Monitor its growth and apply these patterns when needed.
+The admin page is `admin.html` plus `src/admin/`: a second entry in the Vite build, one file per tab in `tabs/`, code used by
+more than one tab in `shared/`.
 
 ## Maintenance Notes
 

@@ -4,19 +4,24 @@
  * Imports the real helpers the admin-fronts edge function runs
  * (supabase/functions/admin-fronts/updates-pins.ts; Node strips the TypeScript types),
  * so the field whitelist, the approval stamping, the keyset cursor and the "dead pin" rules
- * tested here are the deployed ones. Also checks the edge function and admin.html contracts
+ * tested here are the deployed ones. Also checks the edge function and admin page contracts
  * (every pin write refreshes the Tracker, labels say "homepage", never "force_show").
  *
  * Run: node scripts/tests/admin-fronts-updates-pins.test.mjs
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { readAdminSource } from './admin-source.mjs';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const H = await import(new URL('../../supabase/functions/admin-fronts/updates-pins.ts', import.meta.url).href);
 const fnSrc = readFileSync(`${repoRoot}supabase/functions/admin-fronts/index.ts`, 'utf8').replace(/\r\n/g, '\n');
-const adminHtml = readFileSync(`${repoRoot}public/admin.html`, 'utf8').replace(/\r\n/g, '\n');
+// The Fronts tab's files, in the order that keeps its start and end markers around the whole tab.
+const adminSrc = readAdminSource(
+  'tabs/frontsShared.jsx', 'tabs/FrontsTab.jsx', 'tabs/FrontEditor.jsx',
+  'tabs/FrontMembers.jsx', 'tabs/FrontUpdates.jsx', 'tabs/FrontsPins.jsx',
+);
 const timelineSrc = readFileSync(`${repoRoot}src/lib/timeline.ts`, 'utf8');
 const adapterSrc = readFileSync(`${repoRoot}src/lib/adapter.ts`, 'utf8');
 
@@ -242,9 +247,9 @@ test('a move always names the source front per story (server requires it)', () =
   assert.match(body, /p_from_event_ids: fromIds/);
 });
 
-// ---------------- admin.html contract ----------------
+// ---------------- admin page contract ----------------
 test('admin: every move call sends from_event_id; preview sends patterns untrimmed; the form locks while saving', () => {
-  const tab = adminHtml.match(/===================== Fronts tab \(ADO-547\)([\s\S]*?)===================== end Fronts tab/)[1];
+  const tab = adminSrc.match(/===================== Fronts tab \(ADO-547\)([\s\S]*?)===================== end Fronts tab/)[1];
   const moveCalls = tab.match(/action: 'assign'[^\n]*move: (true|moveIt)[^\n]*/g) || [];
   assert.ok(moveCalls.length >= 2, `expected the member-list and lookup move calls, found ${moveCalls.length}`);
   for (const c of moveCalls) assert.match(c, /from_event_id/, c);
@@ -256,7 +261,7 @@ test('admin: every move call sends from_event_id; preview sends patterns untrimm
 });
 
 test('admin labels say "homepage", not force_show/force_hide', () => {
-  const tab = adminHtml.match(/===================== Fronts tab \(ADO-547\)([\s\S]*?)===================== end Fronts tab/);
+  const tab = adminSrc.match(/===================== Fronts tab \(ADO-547\)([\s\S]*?)===================== end Fronts tab/);
   assert.ok(tab, 'Fronts tab markers not found');
   assert.match(tab[1], /Always show on homepage/);
   assert.match(tab[1], /Never show on homepage/);

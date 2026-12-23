@@ -36,7 +36,7 @@ const ALLOWED_FIELDS = [
 //
 // MUST stay in lockstep with the same constant in:
 //   - supabase/functions/admin-executive-orders/index.ts
-//   - public/admin.html
+//   - src/admin/shared/contentOptions.js
 // Drift is caught by the contract test in scripts/tests/admin-eo-contracts.test.mjs.
 const CLAUDE_AGENT_VERSIONS = ['v1.1']
 const isClaudeEnriched = (pv: string | null | undefined): boolean =>

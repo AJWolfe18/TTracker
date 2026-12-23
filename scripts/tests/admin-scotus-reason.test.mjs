@@ -1,8 +1,7 @@
 /**
  * ADO-495: the SCOTUS admin list shows WHY a case is flagged or still a draft.
  *
- * Runs the real getReasonBadges() helper extracted from public/admin.html (it
- * lives in a text/babel script, so it cannot be imported; it sits between the
+ * Runs the real getReasonBadges() helper extracted from src/admin (it sits between the
  * `scotusReasonBadges:start` / `:end` marker comments), and checks that the
  * admin-scotus list fetch returns every field the Reason column reads.
  *
@@ -10,16 +9,17 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { readAdminSource } from './admin-source.mjs';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
-const adminHtml = readFileSync(`${repoRoot}public/admin.html`, 'utf8');
+const adminSrc = readAdminSource();
 const listFn = readFileSync(`${repoRoot}supabase/functions/admin-scotus/index.ts`, 'utf8');
 
-const qaStatusesSrc = adminHtml.match(/const SCOTUS_QA_STATUSES = (\[[\s\S]*?\]);/);
-const helperSrc = adminHtml.match(/\/\/ scotusReasonBadges:start([\s\S]*?)\/\/ scotusReasonBadges:end/);
-assert.ok(qaStatusesSrc, 'SCOTUS_QA_STATUSES not found in admin.html');
-assert.ok(helperSrc, 'scotusReasonBadges:start/end markers not found in admin.html');
+const qaStatusesSrc = adminSrc.match(/const SCOTUS_QA_STATUSES = (\[[\s\S]*?\]);/);
+const helperSrc = adminSrc.match(/\/\/ scotusReasonBadges:start([\s\S]*?)\/\/ scotusReasonBadges:end/);
+assert.ok(qaStatusesSrc, 'SCOTUS_QA_STATUSES not found in src/admin');
+assert.ok(helperSrc, 'scotusReasonBadges:start/end markers not found in src/admin');
 
 const getReasonBadges = new Function(
   `const SCOTUS_QA_STATUSES = ${qaStatusesSrc[1]};\n${helperSrc[1]}\nreturn getReasonBadges;`,

@@ -74,7 +74,7 @@ server.listen(PORT, () => {
 
 📍 Main URLs:
    Dashboard: http://localhost:${PORT}/
-   Admin Panel: http://localhost:${PORT}/admin.html
+   Admin Panel: needs a build step, so use "npm run dev" and open /admin.html
    
 📊 Test Tools:
    Test Features: http://localhost:${PORT}/test-admin-features.html
