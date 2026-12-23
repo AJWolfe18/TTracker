@@ -72,4 +72,14 @@ describe('route boot prefetch (ADO-668)', () => {
     boot.prefetchRoute('/news', '', 0);
     await expect(boot.takeBootList('stories', 10)).rejects.toThrow('offline');
   });
+
+  it.each(['detail', 'eos', 'scotus', 'pardons'] as const)(
+    '%s: a database error rejects so the page asks again, a missing item does not', async (type) => {
+      vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503 })));
+      boot.prefetchRoute(`/${type}/1`, '', 0);
+      await expect(boot.takeBootDetail(type, '1', 10)).rejects.toThrow('503');
+      vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })));
+      boot.prefetchRoute(`/${type}/1`, '', 0);
+      expect(await boot.takeBootDetail(type, '1', 10)).toBeNull();
+    });
 });
