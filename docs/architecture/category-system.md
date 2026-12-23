@@ -76,20 +76,6 @@ Use the `formatCategoryDisplay()` function for UI display.
 
 ## Migration for Categories
 
-### Consolidation Migration (Sept 2025)
-To migrate from 8 categories to 7 consolidated categories:
-
-```bash
-# Preview changes
-node scripts/migrate-categories-to-consolidated.js --dry-run
-
-# Apply migration
-node scripts/migrate-categories-to-consolidated.js
-
-# Limit to subset for testing
-node scripts/migrate-categories-to-consolidated.js --limit 100 --dry-run
-```
-
 ### Fix Incorrect Categories
 If articles have incorrect categories (like search prompt names):
 
@@ -144,7 +130,6 @@ test-category-fix.bat
 - **Category assignment**: `scripts/daily-tracker-supabase.js` line 777
 - **Normalization function**: `scripts/daily-tracker-supabase.js` line 460
 - **Display formatting**: `scripts/daily-tracker-supabase.js` line 450
-- **Migration script**: `scripts/migrate-categories-to-consolidated.js`
 - **Fix script**: `scripts/fix-article-categories.js`
 
 ## Version History

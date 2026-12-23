@@ -14,34 +14,15 @@ Feature flags allow you to deploy code to PROD without activating it for users. 
 
 ## Quick Start
 
-### 1. Add the script to your page
+Flags are read by `src/hooks/useFeatureFlag.ts`. Call the hook in a component:
 
-```html
-<script src="shared/feature-flags.js"></script>
+```tsx
+import { useFeatureFlag } from '@/hooks/useFeatureFlag';
+
+const showScotus = useFeatureFlag('scotus');
 ```
 
-### 2. Initialize on page load
-
-```javascript
-await FeatureFlags.init();
-```
-
-### 3. Check flags in your code
-
-```javascript
-if (FeatureFlags.isEnabled('scotus')) {
-  // Show SCOTUS nav item
-  document.getElementById('scotus-nav').style.display = 'block';
-}
-
-if (FeatureFlags.isEnabled('tone_v2')) {
-  // Use new tone labels
-  label = getToneV2Label(alarmLevel);
-} else {
-  // Use legacy labels
-  label = getLegacySeverityLabel(severity);
-}
-```
+The hook returns `false` until the flag file has loaded. Use `useFlagsReady()` when a routing decision has to wait for it.
 
 ---
 
@@ -49,13 +30,14 @@ if (FeatureFlags.isEnabled('tone_v2')) {
 
 ### Environment Detection
 
-The system auto-detects environment from hostname:
+`isTest` in `src/lib/supabase.ts` picks the environment from the hostname:
 
 | Hostname | Environment | Flags File |
 |----------|-------------|------------|
 | `trumpytracker.com` | PROD | `flags-prod.json` |
-| `*.netlify.app` | TEST | `flags-test.json` |
-| `localhost` | TEST | `flags-test.json` |
+| `test--*`, `deploy-preview-*`, or a `test` subdomain | TEST | `flags-test.json` |
+| `localhost`, `127.0.0.1` | TEST | `flags-test.json` |
+| anything else | PROD | `flags-prod.json` |
 
 ### Flag Files
 
@@ -118,12 +100,9 @@ This lets you test features on PROD before flipping the flag for everyone.
 
 ### Step 2: Use in code
 
-```javascript
-if (FeatureFlags.isEnabled('my_new_feature')) {
-  renderNewFeature();
-} else {
-  renderLegacyFeature(); // or nothing
-}
+```tsx
+const enabled = useFeatureFlag('my_new_feature');
+return enabled ? <NewFeature /> : <LegacyFeature />; // or null
 ```
 
 ### Step 3: Deploy to PROD
@@ -174,7 +153,7 @@ story.severity = mapAlarmToLegacySeverity(story.alarm_level);
 
 **Frontend:**
 ```javascript
-if (FeatureFlags.isEnabled('tone_v2')) {
+if (useFeatureFlag('tone_v2')) {
   // v2: Use alarm_level + new labels
   const label = toneSystem.labels[alarmLevel];
 } else {
@@ -215,38 +194,13 @@ if (FeatureFlags.isEnabled('tone_v2')) {
 
 ## API Reference
 
-### `FeatureFlags.init()`
+From `src/hooks/useFeatureFlag.ts`:
 
-Initialize the system. Call once on page load.
-
-```javascript
-await FeatureFlags.init();
-```
-
-### `FeatureFlags.isEnabled(flagName)`
-
-Check if a flag is enabled.
-
-```javascript
-if (FeatureFlags.isEnabled('scotus')) { ... }
-```
-
-### `FeatureFlags.getEnvironment()`
-
-Get detected environment.
-
-```javascript
-const env = FeatureFlags.getEnvironment(); // 'prod' or 'test'
-```
-
-### `FeatureFlags.getAll()`
-
-Get all flag values (for debugging).
-
-```javascript
-console.log(FeatureFlags.getAll());
-// { scotus: true, pardons: true, tone_v2: false }
-```
+| Function | What it does |
+|----------|--------------|
+| `useFeatureFlag(name)` | The flag's value; `false` until flags load |
+| `useFlagsReady()` | `true` once the flag file has loaded or failed |
+| `prefetchFlags()` | Starts the fetch early (called from `src/main.tsx`) |
 
 ---
 
@@ -254,23 +208,17 @@ console.log(FeatureFlags.getAll());
 
 ### Flag not working
 
-1. Check console for `[FeatureFlags]` logs
-2. Verify `init()` was called before `isEnabled()`
-3. Check flag name matches exactly (case-sensitive)
-4. Try URL override to confirm flag logic works
+1. Check flag name matches exactly (case-sensitive)
+2. In the flag files, only `true` (not `"true"` or `1`) turns a flag on
+3. Try URL override to confirm flag logic works
 
 ### Wrong environment detected
 
-Check hostname detection in console log:
-```
-[FeatureFlags] Initialized (prod): { scotus: false, ... }
-```
-
-If wrong, update `detectEnvironment()` in `feature-flags.js`.
+Check the hostname rules in `src/lib/supabase.ts`.
 
 ### Flag file not loading
 
-Check browser network tab for 404. Path may be wrong if page is nested (e.g., `/scotus/index.html`).
+Check the browser network tab for `/shared/flags-test.json` or `/shared/flags-prod.json`. A failed load turns every flag off, but `?ff_<name>=true` still works.
 
 ---
 
@@ -278,7 +226,7 @@ Check browser network tab for 404. Path may be wrong if page is nested (e.g., `/
 
 | File | Purpose |
 |------|---------|
-| `public/shared/feature-flags.js` | Flag loader/checker |
+| `src/hooks/useFeatureFlag.ts` | Flag loader/checker |
 | `public/shared/flags-test.json` | TEST environment flags |
 | `public/shared/flags-prod.json` | PROD environment flags |
 

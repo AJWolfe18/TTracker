@@ -174,9 +174,7 @@ console.log('[cluster-guardrail-block]', {
 
 ### Analysis Scripts
 
-- `scripts/analyze-cluster-scores.mjs` - Score breakdown for all clusters
 - `scripts/export-clustering-review.mjs` - Export clusters as CSV for manual review
-- `scripts/recluster-all.mjs` - Re-run clustering with current logic
 
 ---
 

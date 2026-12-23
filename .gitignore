@@ -84,7 +84,6 @@ admin-config.js
 !COMPLETE-TEST-SCHEMA-FIX.sql
 !fix-dashboard-stats-view.sql
 !fix-test-schema.sql
-node_modules/.package-lock.json
 package-lock.json
 docs/guides/deployment/TTracker Search and filters.png
 .claude/settings.local.json
