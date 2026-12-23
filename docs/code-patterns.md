@@ -338,11 +338,11 @@ async function getStory(id: string): Promise<Story | null> {
 ### Current Project Structure
 ```
 index.html                  # Vite entry for the React app (src/)
+admin.html                  # Vite entry for the admin page (src/admin/)
 
 public/
-├── admin.html              # Admin panel (standalone page, React without a build step)
 ├── shared.js               # Legacy helpers (no page loads it; kept for its test)
-└── supabase-browser-config.js  # Supabase client config (admin.html)
+└── supabase-browser-config.js  # Supabase client config (admin page)
 
 scripts/
 ├── rss-tracker-supabase.js # Main RSS pipeline
@@ -362,7 +362,7 @@ supabase/functions/         # Edge Functions
 └── articles-manual/
 ```
 
-**Note:** The site is React + TypeScript in `src/`. Only `public/admin.html` is a standalone page.
+**Note:** The site is React + TypeScript in `src/`. The admin page is React + JavaScript in `src/admin/`, one file per tab.
 **Created:** Project structure
 **Reference:** Repository root
 

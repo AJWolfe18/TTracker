@@ -12,7 +12,7 @@ summaries, next to Executive Orders, SCOTUS cases and Pardons.
 - **Budget:** $100/month hard limit across all services. State the $ impact of every new feature or AI call.
 - **Status lives in ADO.** Plans in `docs/features/<feature>/` hold implementation detail only, never status.
 - **Stack:** Node.js (ESM), Supabase (Postgres + Edge Functions), Vite + React + TypeScript frontend on Netlify, GitHub
-  Actions for jobs. `public/admin.html` is a standalone page with no build step.
+  Actions for jobs. The admin page is `admin.html` + `src/admin/`, one file per tab, in the same Vite build.
 - **AI:** Claude cloud agents write all editorial copy (Stories, SCOTUS, EO, Pardons) and judge clustering. OpenAI does
   article tags (GPT-4o-mini) and embeddings only. Why: `docs/decisions/0001-claude-agents-over-gpt-pipelines.md`.
 - **No Python in this repo.** Use Node or SQL.

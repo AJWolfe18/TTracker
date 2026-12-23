@@ -50,4 +50,18 @@ export default tseslint.config(
       'react-hooks/exhaustive-deps': 'warn',
     },
   },
+  {
+    files: ['src/**/*.jsx'],
+    extends: [js.configs.recommended],
+    plugins: { 'react-hooks': reactHooks },
+    languageOptions: { globals: globals.browser, parserOptions: { ecmaFeatures: { jsx: true } } },
+    rules: {
+      ...keepItSmall,
+      'no-unused-vars': unused,
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
+    },
+  },
+  // the .js helpers beside the admin page are browser code too
+  { files: ['src/admin/**/*.js'], extends: [js.configs.recommended], languageOptions: { globals: globals.browser }, rules: { ...keepItSmall, 'no-unused-vars': unused } },
 );

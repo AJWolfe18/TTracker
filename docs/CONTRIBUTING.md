@@ -89,7 +89,7 @@ npm run dev        # the site, with hot reload
 ```
 
 The site is React and TypeScript with plain CSS, built with Vite (`src/`). The data jobs are plain Node.js (`scripts/`) on
-Supabase, started by GitHub Actions. `public/admin.html` is a separate page with no build step. The system map is in
+Supabase, started by GitHub Actions. The admin page is a second page in the same build (`admin.html`, `src/admin/`). The system map is in
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
 The tests below need no keys. The data jobs do: ask in an issue before working on one.

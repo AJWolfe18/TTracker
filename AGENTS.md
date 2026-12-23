@@ -6,7 +6,7 @@ This file configures OpenAI Codex code review for TrumpyTracker. Codex runs loca
 
 ### Project Context
 - **Project:** TrumpyTracker - AI-powered political accountability tracker
-- **Stack:** Node.js (ESM), Supabase (PostgreSQL), Vite + React + TypeScript frontend in `src/` on Netlify. `public/admin.html` is a standalone page with no build step
+- **Stack:** Node.js (ESM), Supabase (PostgreSQL), Vite + React + TypeScript frontend in `src/` on Netlify. The admin page is `admin.html` + `src/admin/`, one file per tab, in the same Vite build
 - **Budget:** <$100/month - flag any changes that increase API costs
 
 ### P0 (Blockers - Must Fix)

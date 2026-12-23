@@ -157,5 +157,43 @@
     "preserve-caught-error": {
       "count": 1
     }
+  },
+  "src/admin/shared/storyOptions.js": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "src/admin/tabs/ExecutiveOrdersTab.jsx": {
+    "no-empty": {
+      "count": 4
+    }
+  },
+  "src/admin/tabs/FeedsTab.jsx": {
+    "no-empty": {
+      "count": 1
+    }
+  },
+  "src/admin/tabs/PardonsTab.jsx": {
+    "no-empty": {
+      "count": 5
+    }
+  },
+  "src/admin/tabs/ScotusTab.jsx": {
+    "no-empty": {
+      "count": 6
+    },
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "src/admin/tabs/StoriesTab.jsx": {
+    "no-empty": {
+      "count": 4
+    }
+  },
+  "src/admin/tabs/frontsShared.jsx": {
+    "no-empty": {
+      "count": 1
+    }
   }
 }

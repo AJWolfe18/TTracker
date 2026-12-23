@@ -1,8 +1,7 @@
 /**
  * ADO-60: the admin Stories tab "Combine" dialog (bulk merge of duplicate stories).
  *
- * Runs the real helpers extracted from public/admin.html (they live in a text/babel
- * script, so they cannot be imported; they sit between the `bulkCombine:start` /
+ * Runs the real helpers extracted from src/admin (they sit between the `bulkCombine:start` /
  * `bulkCombine:end` marker comments): keeper choice, the combine plan (merged-away,
  * missing, keeper-is-a-tombstone, fewer than 2, front warnings) and how each merge
  * reply is reported. Also checks the admin-judge-merge contract the dialog relies on.
@@ -11,18 +10,19 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { readAdminSource } from './admin-source.mjs';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 // CRLF-safe: the regexes below expect \n, and autocrlf checkouts (Windows worktrees) give \r\n.
-const adminHtml = readFileSync(`${repoRoot}public/admin.html`, 'utf8').replace(/\r\n/g, '\n');
+const adminSrc = readAdminSource();
 const mergeFn = readFileSync(`${repoRoot}supabase/functions/admin-judge-merge/index.ts`, 'utf8').replace(/\r\n/g, '\n');
 
-const helperSrc = adminHtml.match(/\/\/ bulkCombine:start([\s\S]*?)\/\/ bulkCombine:end/);
-assert.ok(helperSrc, 'bulkCombine:start/end markers not found in admin.html');
+const helperSrc = adminSrc.match(/\/\/ bulkCombine:start([\s\S]*?)\/\/ bulkCombine:end/);
+assert.ok(helperSrc, 'bulkCombine:start/end markers not found in src/admin');
 
 const { pickDefaultKeeper, buildCombinePlan, classifyMergeResult, mergeReasonText, COMBINE_MAX_STORIES } = new Function(
-  `${helperSrc[1]}\nreturn { pickDefaultKeeper, buildCombinePlan, classifyMergeResult, mergeReasonText, COMBINE_MAX_STORIES };`,
+  `${helperSrc[1].replace(/^export /gm, '')}\nreturn { pickDefaultKeeper, buildCombinePlan, classifyMergeResult, mergeReasonText, COMBINE_MAX_STORIES };`,
 )();
 
 const tests = [];
@@ -164,7 +164,7 @@ test('admin-judge-merge preview returns article_count, front and fronts_checked;
   assert.match(mergeFn, /from\('story_event'\)/);
   assert.match(mergeFn, /fronts_checked: frontsChecked/);
   assert.match(mergeFn, /body\.via === 'stories_combine'/);
-  assert.match(adminHtml, /via: 'stories_combine'/);
+  assert.match(adminSrc, /via: 'stories_combine'/);
 });
 
 test('Tracker refresh: after a single merge/unmerge, and once per Combine batch (not per story)', () => {
@@ -182,19 +182,19 @@ test('Tracker refresh: after a single merge/unmerge, and once per Combine batch 
 
 test('the Combine dialog goes through admin-judge-merge, one merge per story (no new batch endpoint)', () => {
   assert.ok(COMBINE_MAX_STORIES >= 2 && COMBINE_MAX_STORIES <= 25);
-  const modal = adminHtml.match(/function CombineStoriesModal[\s\S]*?\n {8}}\n/);
+  const modal = adminSrc.match(/function CombineStoriesModal[\s\S]*?\n}\n/);
   assert.ok(modal, 'CombineStoriesModal not found');
   // ADO-656: the loop lives in runMergeJobs, shared with the Judge tab's "Merge selected".
   assert.match(modal[0], /invokeAdminJudgeMerge\(supabase, password, body\)/);
   assert.match(modal[0], /runMergeJobs\(\s*plan\.toMerge\.map/);
   assert.match(modal[0], /busyRef\.current/);
-  assert.match(adminHtml, /async function exchangeAdminJudgeMerge[\s\S]*?functions\.invoke\('admin-judge-merge'/);
+  assert.match(adminSrc, /async function exchangeAdminJudgeMerge[\s\S]*?functions\.invoke\('admin-judge-merge'/);
   assert.match(helperSrc[1], /jobs\.map\(job => queue\.push\(/);
 });
 
 test('Stories tab refreshes the list and Home\'s Judge count after a combine', () => {
-  assert.match(adminHtml, /<StoriesTab password=\{password\} supabase=\{supabase\} onReviewChanged=\{fetchJudgeReviewCount\} \/>/);
-  const handler = adminHtml.match(/const handleCombineFinished = [\s\S]*?\n {12}};/);
+  assert.match(adminSrc, /<StoriesTab password=\{password\} supabase=\{supabase\} onReviewChanged=\{fetchJudgeReviewCount\} \/>/);
+  const handler = adminSrc.match(/const handleCombineFinished = [\s\S]*?\n {4}};/);
   assert.ok(handler, 'handleCombineFinished not found');
   assert.match(handler[0], /fetchStories\(false, null, null\)/);
   assert.match(handler[0], /onReviewChanged\?\.\(\)/);
