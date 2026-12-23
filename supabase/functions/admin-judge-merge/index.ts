@@ -151,8 +151,8 @@ Deno.serve(async (req) => {
       }
 
       // ADO-60: real article counts (article_story rows; stories.source_count can drift) and front
-      // membership, for the Stories tab "Combine" dialog. merge_stories does NOT move story_event,
-      // so a loser's front is flagged rather than silently left on the tombstone. Best-effort, all or
+      // membership, for the Stories tab "Combine" dialog. merge_stories carries the loser's front to the
+      // survivor (migration 149), so the dialog says what will happen to it. Best-effort, all or
       // nothing: if any count or front lookup fails, both fields are left off and fronts_checked=false.
       const found = [survivor, loser].filter((s): s is NonNullable<typeof s> => !!s)
       const extra: Record<number, { article_count?: number; front?: { event_id: number; name: string } | null }> = {}
@@ -192,9 +192,9 @@ Deno.serve(async (req) => {
       const loserOut = loser ? { ...loser, ...extra[loser.id] } : null
       if (frontsChecked && loserOut?.front && loserOut.status !== 'merged_into') {
         if (!survivorOut?.front) {
-          warnings.push(`Loser #${loserId} is on the front "${loserOut.front.name}" but survivor #${survivorId} is on no front. Merging does not move front membership.`)
+          warnings.push(`Loser #${loserId} is on the front "${loserOut.front.name}" and survivor #${survivorId} is on none: the survivor takes over that front.`)
         } else if (survivorOut.front.event_id !== loserOut.front.event_id) {
-          warnings.push(`Loser #${loserId} is on the front "${loserOut.front.name}"; survivor #${survivorId} stays on "${survivorOut.front.name}".`)
+          warnings.push(`Loser #${loserId} is on the front "${loserOut.front.name}"; survivor #${survivorId} stays on "${survivorOut.front.name}". Unmerge brings the other one back.`)
         }
       }
       return jsonResponse({ ok: !!(survivor && loser), survivor: survivorOut, loser: loserOut, warnings, fronts_checked: frontsChecked })
