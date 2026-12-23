@@ -31,7 +31,7 @@
     "lint": "eslint scripts netlify src --pass-on-unpruned-suppressions && tsc --noEmit",
     "build:check": "npm run lint && npm run test:ui && npm run build",
     "build:secure": "npm run build && node scripts/build-security-check.js",
-    "qa:og-card": "node scripts/tests/og-image-card.test.mjs",
+    "qa:og-card": "node scripts/tests/og-image-card.test.mjs && node scripts/tests/share-bots.test.mjs",
     "social:draft": "node scripts/social/draft-posts.js",
     "qa:social": "node scripts/tests/social-copy.test.mjs && node scripts/tests/social-candidates.test.mjs && node scripts/tests/social-draft-posts.test.mjs",
     "qa:alerts": "node scripts/tests/discord-alerts.test.mjs",

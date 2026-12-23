@@ -6,22 +6,6 @@
 [functions]
   directory = "netlify/functions"
 
-[[edge_functions]]
-  function = "og-tags"
-  path = "/detail/*"
-
-[[edge_functions]]
-  function = "og-tags"
-  path = "/eos/*"
-
-[[edge_functions]]
-  function = "og-tags"
-  path = "/scotus/*"
-
-[[edge_functions]]
-  function = "og-tags"
-  path = "/pardons/*"
-
 [[redirects]]
   from = "/*"
   to = "/index.html"
