@@ -109,7 +109,6 @@ async function checkDataHealth(environment = 'production') {
             report.recommendations.push({
                 priority: 'HIGH',
                 action: 'Run EO spicy translation backfill',
-                command: 'node scripts/backfill-executive-spicy-v2.js --limit 500 --yes',
                 impact: `Fix ${report.executiveOrders.missingFields.length} EOs missing fields`,
                 estimatedTime: '5-10 minutes',
                 estimatedCost: '$0.15-0.30'
@@ -120,7 +119,6 @@ async function checkDataHealth(environment = 'production') {
             report.recommendations.push({
                 priority: 'MEDIUM',
                 action: 'Run political entries spicy backfill',
-                command: 'node scripts/backfill-political-spicy.js --recent',
                 impact: `Add spicy summaries to ${report.politicalEntries.recentWithoutSpicy.length} recent articles`,
                 estimatedTime: '10-15 minutes',
                 estimatedCost: '$0.30-0.50'
@@ -151,7 +149,6 @@ async function checkDataHealth(environment = 'production') {
             report.recommendations.forEach(rec => {
                 console.log(`\n   [${rec.priority}] ${rec.action}`);
                 console.log(`   Impact: ${rec.impact}`);
-                console.log(`   Command: ${rec.command}`);
                 console.log(`   Time: ${rec.estimatedTime} | Cost: ${rec.estimatedCost}`);
             });
         } else {

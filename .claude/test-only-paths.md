@@ -13,8 +13,6 @@ Migration scripts were deleted 2026-01-10. If similar one-time scripts are creat
 - `scripts/seed-pardons-test.sql` - Pardons test data (ADO-241)
 
 ## One-Time Migration Helpers (delete after use)
-- `scripts/apply-057-migration.js` - Migration check helper (ADO-253)
-- `scripts/scotus/backfill-dissent-authors.js` - Dissent metadata backfill (ADO-394, one-time)
 
 ## What DOES go to prod
 - `.claude/skills/` - All skills work in both environments (commands were consolidated into skills 2026-08)
