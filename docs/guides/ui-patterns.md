@@ -13,8 +13,9 @@ This document defines UI patterns established in the theme preview implementatio
 ```
 index.html              # Vite entry (main entry)
 src/                    # React + TypeScript app (pages, components; colors in tokens/themes.ts)
+├── admin/              # Admin dashboard (React + JavaScript, one file per tab)
+admin.html              # Admin page entry
 public/
-├── admin.html          # Admin dashboard (standalone vanilla JS)
 └── supabase-browser-config.js  # Environment-aware config
 ```
 

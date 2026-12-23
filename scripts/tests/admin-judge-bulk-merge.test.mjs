@@ -2,7 +2,7 @@
  * ADO-656: the admin Judge tab "Merge selected" (tick several Judge pairs, one confirm, merges run in the
  * background while the rest of the list stays clickable).
  *
- * Runs the real helpers extracted from public/admin.html (text/babel script, between the
+ * Runs the real helpers extracted from src/admin (between the
  * `bulkCombine:start` / `bulkCombine:end` markers, the same block the Stories tab Combine test uses):
  * the page's write queue, the shared merge runner and the confirm-list plan, against a fake
  * admin-judge-merge that behaves like merge_stories (migration 102). Also checks the Judge tab is wired to them.
@@ -10,16 +10,14 @@
  * Run: node scripts/tests/admin-judge-bulk-merge.test.mjs
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readAdminSource } from './admin-source.mjs';
 
-const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
-const adminHtml = readFileSync(`${repoRoot}public/admin.html`, 'utf8').replace(/\r\n/g, '\n');
-const helperSrc = adminHtml.match(/\/\/ bulkCombine:start([\s\S]*?)\/\/ bulkCombine:end/);
-assert.ok(helperSrc, 'bulkCombine:start/end markers not found in admin.html');
+const adminSrc = readAdminSource();
+const helperSrc = adminSrc.match(/\/\/ bulkCombine:start([\s\S]*?)\/\/ bulkCombine:end/);
+assert.ok(helperSrc, 'bulkCombine:start/end markers not found in src/admin');
 
 const { runMergeJobs, createWriteQueue, buildPairPlan, invokeAdminJudgeMerge } = new Function(
-  `${helperSrc[1]}\nreturn { runMergeJobs, createWriteQueue, buildPairPlan, invokeAdminJudgeMerge };`,
+  `${helperSrc[1].replace(/^export /gm, '')}\nreturn { runMergeJobs, createWriteQueue, buildPairPlan, invokeAdminJudgeMerge };`,
 )();
 
 const tests = [];
@@ -383,8 +381,8 @@ test('plan: a story on a front the kept story is not on gets a note, and later p
 });
 
 // ---- wiring in the Judge tab ----
-const judgeTab = adminHtml.match(/function JudgeTab\([\s\S]*?\n {8}}\n/)?.[0];
-const confirmModal = adminHtml.match(/function JudgeMergeConfirmModal\([\s\S]*?\n {8}}\n/)?.[0];
+const judgeTab = adminSrc.match(/function JudgeTab\([\s\S]*?\n}\n/)?.[0];
+const confirmModal = adminSrc.match(/function JudgeMergeConfirmModal\([\s\S]*?\n}\n/)?.[0];
 
 test('Judge tab: rows have tick boxes and a "Merge selected" bar, merges go through the shared runner and queue', () => {
   assert.ok(judgeTab, 'JudgeTab not found');
@@ -392,45 +390,45 @@ test('Judge tab: rows have tick boxes and a "Merge selected" bar, merges go thro
   assert.match(judgeTab, /Merge selected \(\{selected\.size\}\)/);
   assert.match(judgeTab, /className="combine-bar"/, 'sticky bar, reachable at phone width');
   assert.match(judgeTab, /runMergeJobs\(todo, \{[\s\S]*?via: 'judge_bulk',[\s\S]*?queue: mergeWriteQueue,/);
-  assert.match(adminHtml, /\n {8}const mergeWriteQueue = createWriteQueue\(\);/, 'one queue for the page, not per mount');
+  assert.match(adminSrc, /\nexport const mergeWriteQueue = createWriteQueue\(\);/, 'one queue for the page, not per mount');
 });
 
 test('every admin-judge-merge write goes through the one queue: Manual Merge card, unmerge, dismiss, Stories tab Combine', () => {
-  const callJudgeMerge = judgeTab.match(/const callJudgeMerge = async[\s\S]*?\n {12}\};/)?.[0];
+  const callJudgeMerge = judgeTab.match(/const callJudgeMerge = async[\s\S]*?\n {4}\};/)?.[0];
   assert.ok(callJudgeMerge, 'callJudgeMerge not found');
   assert.match(callJudgeMerge, /action === 'preview' \? call\(\) : mergeWriteQueue\.push\(\[survivorId, loserId\], call, refusedReply\)/);
-  const combine = adminHtml.match(/function CombineStoriesModal[\s\S]*?\n {8}}\n/)[0];
+  const combine = adminSrc.match(/function CombineStoriesModal[\s\S]*?\n}\n/)[0];
   assert.match(combine, /via: 'stories_combine', queue: mergeWriteQueue/);
-  assert.doesNotMatch(adminHtml, /createStoryLock|judgeStoryLock|runExclusive|batchDone/, 'no per-story lock or hold left');
-  assert.doesNotMatch(adminHtml, /followMergedKeeper|mergeOneJob|so this went there/, 'no redirect code left: never write to a story the confirm did not show');
-  const fetchVerdicts = judgeTab.match(/const fetchVerdicts = useCallback[\s\S]*?\n {12}\}, \[/)?.[0];
+  assert.doesNotMatch(adminSrc, /createStoryLock|judgeStoryLock|runExclusive|batchDone/, 'no per-story lock or hold left');
+  assert.doesNotMatch(adminSrc, /followMergedKeeper|mergeOneJob|so this went there/, 'no redirect code left: never write to a story the confirm did not show');
+  const fetchVerdicts = judgeTab.match(/const fetchVerdicts = useCallback[\s\S]*?\n {4}\}, \[/)?.[0];
   assert.ok(fetchVerdicts, 'fetchVerdicts not found');
   assert.match(fetchVerdicts, /const startedAt = Date\.now\(\)[\s\S]*?mergeWriteQueue\.clearUnsureBefore\(startedAt\);\s*setData\(result\)/,
     'a Judge list load clears only the no-reply marks older than its start');
   assert.match(helperSrc[1], /send\(\{ action: 'refresh' \}\)\.catch/, 'the closing refresh is not waited for, so it never holds the queue');
-  assert.match(adminHtml, /seconds = body\.action === 'preview' \? 15 : 90\)/, 'a read-only preview gives up sooner than a write');
+  assert.match(adminSrc, /seconds = body\.action === 'preview' \? 15 : 90\)/, 'a read-only preview gives up sooner than a write');
 });
 
 test('row work is page-wide (survives leaving and reopening the Judge tab), and a stuck call times out', () => {
-  assert.match(adminHtml, /\n {8}const judgeRowWork = \{/);
+  assert.match(adminSrc, /\nexport const judgeRowWork = \{/);
   assert.match(judgeTab, /useState\(\(\) => judgeRowWork\.status\)/);
   assert.match(judgeTab, /judgeRowWork\.listeners\.add\(setRowStatus\)/);
   assert.doesNotMatch(judgeTab, /inFlightRef/);
   // "Did the server answer?" is decided in exchangeAdminJudgeMerge only: no other code classifies errors or re-checks.
-  assert.equal((adminHtml.match(/supabase\.functions\.invoke\('admin-judge-merge'/g) || []).length, 1, 'one call site for admin-judge-merge');
+  assert.equal((adminSrc.match(/supabase\.functions\.invoke\('admin-judge-merge'/g) || []).length, 1, 'one call site for admin-judge-merge');
   assert.match(helperSrc[1], /async function exchangeAdminJudgeMerge[\s\S]*?Promise\.race\(\[exchange\(\), deadline\]\)/);
-  assert.doesNotMatch(adminHtml, /noReply|reply was lost/, 'no second classifier or re-check path left');
+  assert.doesNotMatch(adminSrc, /noReply|reply was lost/, 'no second classifier or re-check path left');
   assert.match(judgeTab, /onClick=\{\(\) => setConfirmRows\(\[row\]\)\}/, "a row's merge… uses the same confirm");
 });
 
 test('Judge tab: only the running row is busy, and the list is not reloaded after a merge or dismiss', () => {
   // Row buttons are no longer disabled by the tab-wide busy flag.
-  const rowsBlock = judgeTab.match(/data\.rows\.map\(row => \{[\s\S]*?\n {52}\}\)\}/)?.[0];
+  const rowsBlock = judgeTab.match(/data\.rows\.map\(row => \{[\s\S]*?\n {44}\}\)\}/)?.[0];
   assert.ok(rowsBlock, 'row rendering not found');
   assert.doesNotMatch(rowsBlock, /manualBusy/);
   assert.match(rowsBlock, /\{idle && \(/);
-  const runPairs = judgeTab.match(/const runPairs = async[\s\S]*?\n {12}\};/)?.[0];
-  const dismiss = judgeTab.match(/const handleDismiss = async[\s\S]*?\n {12}\};/)?.[0];
+  const runPairs = judgeTab.match(/const runPairs = async[\s\S]*?\n {4}\};/)?.[0];
+  const dismiss = judgeTab.match(/const handleDismiss = async[\s\S]*?\n {4}\};/)?.[0];
   assert.ok(runPairs && dismiss);
   for (const fn of [runPairs, dismiss]) {
     assert.doesNotMatch(fn, /fetchVerdicts|refreshAfterAction/);
@@ -442,7 +440,7 @@ test('Judge tab: only the running row is busy, and the list is not reloaded afte
 test('confirm modal: previews every pair, allows a swap per pair, and confirms all with one click', () => {
   assert.ok(confirmModal, 'JudgeMergeConfirmModal not found');
   assert.match(confirmModal, /loadMergePreviews\(supabase, password, rows\.map\(r => \[r\.story_id_a, r\.story_id_b\]\)\)/);
-  assert.match(adminHtml, /async function loadMergePreviews[\s\S]*?action: 'preview'/);
+  assert.match(adminSrc, /async function loadMergePreviews[\s\S]*?action: 'preview'/);
   assert.match(confirmModal, /buildPairPlan\(pairs, storiesById\)/);
   assert.match(confirmModal, /toggleSwap\(p\.key\)/);
   assert.match(confirmModal, /onClick=\{\(\) => onConfirm\(pairs\)\}/);
