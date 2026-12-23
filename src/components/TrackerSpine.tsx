@@ -42,6 +42,7 @@ import {
   type TrackerPins,
   type TrackerState,
   type TrackerTally,
+  EMPTY_TALLY,
   type TrackerView,
 } from '@/lib/timeline';
 import { takeBootTally, takeBootTracker } from '@/lib/tracker-boot';
@@ -213,7 +214,7 @@ export function TrackerSpine({ standalone = false }: TrackerSpineProps) {
     const ac = new AbortController();
     (takeBootTally() ?? fetchTrackerTally(ac.signal))
       // A failed load still ends the loading state, or the blank tiles would stay
-      .then(t => { if (!ac.signal.aborted) setTally(t ?? { developments: null, openFronts: null, alarm5Last30: null }); })
+      .then(t => { if (!ac.signal.aborted) setTally(t ?? EMPTY_TALLY); })
       .catch(() => {});
     return () => ac.abort();
   }, [enabled]);
