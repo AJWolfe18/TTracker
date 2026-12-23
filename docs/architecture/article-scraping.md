@@ -472,22 +472,9 @@ grep "already tried host" worker.log  # Should see dedup messages
 
 ## Testing & Validation
 
-### Manual Test
-
-```bash
-node scripts/test-scraper-ttrc258.js
-```
-
-**Expected output:**
-```
-scraped_ok host=www.csmonitor.com len=5000
-scraped_too_short host=www.pbs.org
-✅ Test completed successfully!
-```
-
 ### Live Worker Test
 
-The scraper was first wired into the old job-queue worker, which was deleted in ADO-643. No live pipeline imports `scripts/enrichment/scraper.js` now; only the test scripts in References below do.
+The scraper was first wired into the old job-queue worker, which was deleted in ADO-643. No live pipeline imports `scripts/enrichment/scraper.js` now; only `scripts/tests/test-scraper-readability.mjs` does.
 
 ### Compare Summary Quality
 
@@ -538,7 +525,6 @@ scraped_too_short  # Count these (fallbacks)
 
 - **Scraper Code:** `scripts/enrichment/scraper.js`
 - **Worker Integration:** was in the old job-queue worker (deleted, ADO-643)
-- **Test Script:** `scripts/test-scraper-ttrc258.js`
 - **JIRA:** TTRC-258
 - **Handoff:** `docs/handoffs/2025-11-08-ttrc258-testing-complete.md`
 
